@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from . import APP_ID, APP_NAME, ORG_NAME, tasks, theme, vault
+from . import APP_ID, APP_NAME, ORG_NAME, chatgpt_login, tasks, theme, vault
 from .api import Api, ApiError, Session, TokenProfile
 from .config import config
 from .maker import Maker
@@ -16,6 +16,12 @@ from .state import AppState
 from .ui.main_window import MainWindow
 from .ui.signin import SignInWindow
 from .ui.widgets import app_icon
+
+
+class _BotLog(QObject):
+    """The ChatGPT sign-in bot's lines (its own thread) into the Resume Maker's log (the UI thread)."""
+
+    line = Signal(str, str)  # level, text
 
 
 class Controller:
@@ -27,6 +33,14 @@ class Controller:
         self.state: AppState | None = None
         self.maker: Maker | None = None
         self.api: Api | None = None
+        # The ChatGPT sign-in bot (chatgpt_login.py): always on while the app runs.
+        self.bot_log = _BotLog()
+        self.bot_log.line.connect(self._bot_line)
+        self.bot = chatgpt_login.start(lambda level, text: self.bot_log.line.emit(level, text))
+
+    def _bot_line(self, level: str, text: str) -> None:
+        if self.maker:
+            self.maker._emit_line(level, text)
 
     # ------------------------------------------------------------------ start
     def start(self) -> None:
