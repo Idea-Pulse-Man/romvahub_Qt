@@ -29,6 +29,7 @@ from .widgets import Segmented, label
 
 SITES = [key for key, _name, _site in AI_SITES]
 METHODS = [("one", "One step"), ("two", "Two steps")]
+PARALLEL = [("1", "1"), ("2", "2"), ("3", "3")]
 
 
 def _site_settings(site: str) -> dict:
@@ -232,6 +233,16 @@ class StartWindow(QDialog):
         form.addRow("Method", method_row)
         self.method_note = label("", "Muted", wrap=True)
         form.addRow("", self.method_note)
+
+        # Resumes at once: several applications side by side, each in its own Chrome window and AI chat.
+        parallel_row = QHBoxLayout()
+        self.parallel = Segmented(PARALLEL, str(config.maker_parallel if self.browser else 1))
+        self.parallel.setEnabled(self.browser)
+        parallel_row.addWidget(self.parallel)
+        parallel_row.addStretch(1)
+        form.addRow("Resumes at once", parallel_row)
+        self.parallel_note = label("", "Muted", wrap=True)
+        form.addRow("", self.parallel_note)
         lay.addLayout(form)
 
         # The table: (Step 1,) the Resume and the cover letter, each its AI and that AI's settings.
@@ -260,14 +271,31 @@ class StartWindow(QDialog):
 
         self.order.changed.connect(lambda _key: self._note())
         self.method.changed.connect(lambda _key: self._show_method())
+        self.parallel.changed.connect(lambda _key: self._show_parallel())
         self.profile.currentIndexChanged.connect(lambda _i: self._load_prompts())
         self._note()
         self._show_method()
+        self._show_parallel()
         self._load_prompts()
 
     # ------------------------------------------------------------------ helpers
     def _method(self) -> str:
         return (self.method.current or "one") if self.browser else "one"
+
+    def _parallel(self) -> int:
+        value = self.parallel.current or "1"
+        return int(value) if self.browser and value in ("1", "2", "3") else 1
+
+    def _show_parallel(self) -> None:
+        n = self._parallel()
+        if not self.browser:
+            text = "One at a time: the Resume agent in this app. Several at once run in the app's Chrome with Romva Apply."
+        elif n == 1:
+            text = "One application at a time."
+        else:
+            text = (f"{n} applications side by side, each in its own Chrome window and AI chat. The AI sites may slow "
+                    "down or limit you sooner.")
+        self.parallel_note.setText(text)
 
     def _note(self) -> None:
         down = (self.order.current or "up") == "down"
@@ -337,6 +365,7 @@ class StartWindow(QDialog):
         config.start_order = (self.order.current or "up")
         config.start_parts = {"draft": self.draft.saved(), "resume": self.resume.saved(), "letter": self.letter.saved()}
         config.maker_method = self._method()
+        config.maker_parallel = self._parallel()
         config.maker_ai = self.resume.site()
         config.maker_draft_ai = self.draft.site()
         config.maker_letter_ai = self.letter.site()
@@ -371,5 +400,6 @@ class StartWindow(QDialog):
                 "models": config.maker_models(),
                 "parts": {"draft": self.draft.settings(), "resume": self.resume.settings(),
                           "letter": self.letter.settings()},
+                "parallel": self._parallel(),
             },
         }

@@ -213,6 +213,19 @@ class Config:
     def maker_method(self, value: str) -> None:
         _set("maker_method", value)
 
+    # Resumes at once: how many applications the Chrome + Romva Apply maker makes side by side (1–3).
+    @property
+    def maker_parallel(self) -> int:
+        try:
+            value = int(_get("maker_parallel", 1))  # the settings file may hand it back as text
+        except (TypeError, ValueError):
+            return 1
+        return value if value in (1, 2, 3) else 1
+
+    @maker_parallel.setter
+    def maker_parallel(self, value: int) -> None:
+        _set("maker_parallel", value if value in (1, 2, 3) else 1)
+
     # The Start window's last choices on this computer: the Profile, and ▲ Up / ▼ Down.
     @property
     def start_profile(self) -> str | None:
