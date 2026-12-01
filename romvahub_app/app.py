@@ -12,6 +12,7 @@ from . import APP_ID, APP_NAME, ORG_NAME, chatgpt_login, tasks, theme, vault
 from .api import Api, ApiError, Session, TokenProfile
 from .config import config
 from .maker import Maker
+from .maker import worker_name as agent_worker_name
 from .state import AppState
 from .ui.main_window import MainWindow
 from .ui.signin import SignInWindow
@@ -36,11 +37,41 @@ class Controller:
         # The ChatGPT sign-in bot (chatgpt_login.py): always on while the app runs.
         self.bot_log = _BotLog()
         self.bot_log.line.connect(self._bot_line)
-        self.bot = chatgpt_login.start(lambda level, text: self.bot_log.line.emit(level, text))
+        self.bot = chatgpt_login.start(lambda level, text: self.bot_log.line.emit(level, text), on_alert=self._bot_alert)
 
     def _bot_line(self, level: str, text: str) -> None:
         if self.maker:
             self.maker._emit_line(level, text)
+
+    def _bot_alert(self, path: str, body: dict) -> str | None:
+        """The sign-in bot's Telegram alert for the Resume agent's Chrome, which has no extension to send it.
+
+        Sent by the app (on the bot's thread: the Api is thread-safe) under the agent's name for this computer,
+        so romva.space's own alert for the same sign-out is the same one. The Profile: the Resume Maker's (with
+        tokens, its token's); with an account and none chosen, romva.space takes that computer's Profile.
+        None: try again later (romva.space not reachable).
+        """
+        api, maker = self.api, self.maker
+        # `proc`, not `running`: QProcess is not asked from this (the bot's) thread.
+        if api is None or maker is None or getattr(maker, "proc", None) is None:
+            return "not sent: the Resume Maker is not running"
+        session = api.session
+        payload = {**body, "worker": agent_worker_name()}
+        profile_id = maker.profile_id
+        if session.mode == "token":
+            profile_id = profile_id or next(iter(session.tokens), None)
+        elif profile_id:
+            payload["profileId"] = profile_id
+        try:
+            data = api.request("POST", path, json_body=payload, profile_id=profile_id if session.mode == "token" else None,
+                               timeout=20)
+        except ApiError as error:
+            if error.is_offline or error.status >= 500:
+                return None
+            return f"not sent: romva.space answered {error.status}"
+        if isinstance(data, dict) and data.get("sent"):
+            return "sent to Telegram"
+        return "not sent (no Telegram on the Profile, switched off, or sent already)"
 
     # ------------------------------------------------------------------ start
     def start(self) -> None:

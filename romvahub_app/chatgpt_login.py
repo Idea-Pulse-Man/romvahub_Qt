@@ -18,6 +18,13 @@ If the sign-in then asks for a password, a code (email / authenticator / 2-step)
 are human" check, or nothing happens, it stops there and does not try that browser again until
 ChatGPT is seen signed in there (a person signed in): no time is lost on retries.
 
+Telegram alerts (romva.space sends them to the Profile's Telegram person, Edit Profile → Telegram):
+"signout chatgpt · Dec 1 15:42 EST" when it sees ChatGPT signed out, "need you chatgpt sign-in: it
+asks for a code · …" when it stops, and the all-clear (nothing is sent) once signed in again. They
+go through Romva Apply / betaR in that Chrome, with its own Profile token and its name for this
+computer, so the Resume maker's alert for the same sign-out is the same one (sent once). In the
+Resume agent's Chrome (no extension) the app sends them, as the Resume Maker's Profile.
+
 Runs by itself with the app (app.py starts it), or alone:  python -m romvahub_app.chatgpt_login
 Its log: %APPDATA%\\RomvaHub\\chatgpt-login.log (and the app's Resume Maker log).
 """
@@ -40,6 +47,10 @@ from typing import Callable
 DEFAULT_EMAIL = "elaineclark6242+41216@gmail.com"
 # The app's Chrome (browser.py), the Resume agent's (resume_agent), the local backend's (chatgpt-web.ts).
 KNOWN_PORTS = (9335, 9334, 9333)
+# The Resume agent's Chrome: no extension there, so the app sends its Telegram alerts.
+AGENT_PORT = 9334
+# A Telegram alert that could not be sent yet (the extension asleep, romva.space unreachable) is tried this long.
+ALERT_KEEP_S = 30 * 60
 CHECK_EVERY_S = 20
 PROCESS_SCAN_EVERY_S = 60
 # A second look before acting: ChatGPT says "signed out" for a moment while it renews its session.
@@ -140,6 +151,36 @@ RESUME_MAKER_JS = r"""
 })()
 """
 
+# In Romva Apply's / betaR's service worker: a Telegram alert through romva.space with the extension's own
+# Profile token, under its Resume maker's name for this computer (romva-config.json, else its own). Called
+# with (path, body); answers what happened, or 'again: …' when it is worth trying again later.
+TELL_ROMVA_FN = r"""
+async (path, body) => {
+  let file = {};
+  try {
+    const response = await fetch(chrome.runtime.getURL('romva-config.json'), { cache: 'no-store' });
+    if (response.ok) file = await response.json();
+  } catch (e) {}
+  const { settings = {}, makerWorker } = await chrome.storage.local.get(['settings', 'makerWorker']);
+  if (!settings.token) return 'not sent: no Romva token in the extension';
+  const apiUrl = String(file.apiUrl || settings.apiUrl || 'https://www.romva.space').replace(/\/+$/, '');
+  try {
+    const response = await fetch(apiUrl + path, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { authorization: 'Bearer ' + settings.token, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, worker: String(file.worker || makerWorker || 'chrome') }),
+    });
+    if (response.status >= 500) return 'again: romva.space answered ' + response.status;
+    if (!response.ok) return 'not sent: romva.space answered ' + response.status;
+    const data = await response.json().catch(() => ({}));
+    return data.sent ? 'sent to Telegram' : 'not sent (no Telegram on the Profile, switched off, or sent already)';
+  } catch (e) {
+    return 'again: could not reach romva.space (' + e.message + ')';
+  }
+}
+"""
+
 SIGNED_OUT_TEXT = re.compile(r"ChatGPT is not signed in|ChatGPT.*signed out", re.I)
 
 
@@ -225,6 +266,15 @@ def _targets(port: int) -> list[dict] | None:
     return targets if isinstance(targets, list) else None
 
 
+def _alert_words(item: dict) -> str:
+    """A Telegram alert in the words it goes out with (for the logs)."""
+    body = item.get("body") or {}
+    site = body.get("site", "chatgpt")
+    if str(item.get("path", "")).endswith("/sign-in"):
+        return f"need you {site} sign-in: {body.get('stopped')}"
+    return f"signout {site}" if body.get("problem") else f"{site} works again (nothing is sent)"
+
+
 def _is_chatgpt(url: str) -> bool:
     return bool(re.match(r"^https://([a-z0-9-]+\.)?chatgpt\.com/", url or ""))
 
@@ -256,12 +306,20 @@ class Browser:
         self.gave_up = ""  # why the last sign-in stopped: no more tries until ChatGPT is seen signed in
         self.last_event_at = 0  # Romva Apply's log: the newest entry already written to ours
         self.signed_out_seen = False  # its log says ChatGPT is signed out
+        # Telegram alerts not sent yet: {"path", "body", "at"}, tried again at each look.
+        self.outbox: list[dict] = []
+
+
+# The app's sender for the Resume agent's Chrome: (path, body) -> what happened, or None to try again later.
+AlertSender = Callable[[str, dict], "str | None"]
 
 
 class ChatGptLoginBot:
-    def __init__(self, email: str = "", sink: Callable[[str, str], None] | None = None, ports: tuple[int, ...] = ()):
+    def __init__(self, email: str = "", sink: Callable[[str, str], None] | None = None, ports: tuple[int, ...] = (),
+                 on_alert: AlertSender | None = None):
         self.email = (email or os.environ.get("ROMVA_CHATGPT_EMAIL") or DEFAULT_EMAIL).strip()
         self.sink = sink
+        self.on_alert = on_alert
         self.extra_ports = set(ports) | {int(p) for p in re.findall(r"\d+", os.environ.get("ROMVA_CDP_PORTS", ""))}
         self.browsers: dict[int, Browser] = {}
         self.stop_event = threading.Event()
@@ -330,6 +388,7 @@ class ChatGptLoginBot:
     # -------------------------------------------------------------- one browser
     def check_browser(self, browser: Browser, targets: list[dict]) -> None:
         self.read_extension_log(browser, targets)
+        self.flush_alerts(browser, targets)
         tabs = [t for t in targets if t.get("type") == "page" and _is_chatgpt(t.get("url", "")) and t.get("webSocketDebuggerUrl")]
 
         looks: list[tuple[dict, dict]] = []
@@ -341,6 +400,8 @@ class ChatGptLoginBot:
         if any(look["session"] == "in" for _tab, look in looks):
             if browser.gave_up:
                 self.say(f"ChatGPT is signed in again on port {browser.port}: watching for sign-outs again")
+                # Signed in by hand: romva.space's alerts for it are over (the next sign-out is sent again).
+                self.alert(browser, "/api/telegram/ai", {"site": "chatgpt", "problem": None})
             browser.gave_up = ""
             browser.signed_out_seen = False
             return
@@ -359,6 +420,9 @@ class ChatGptLoginBot:
         again = self.probe(tab)
         if not again or again["session"] == "in" or not (again["session"] == "out" or again["login"]):
             return
+        # Telegram: "signout chatgpt", at once (the user's choice); the Resume maker's alert for it is the same one.
+        self.alert(browser, "/api/telegram/ai",
+                   {"site": "chatgpt", "problem": "ChatGPT is not signed in (seen by the romva hub sign-in bot)."})
         self.sign_in(browser, tab)
 
     def probe(self, tab: dict) -> dict | None:
@@ -415,11 +479,58 @@ class ChatGptLoginBot:
             except (CdpError, KeyError):
                 continue
 
+    # -------------------------------------------------------------- Telegram alerts
+    def alert(self, browser: Browser, path: str, body: dict) -> None:
+        """A Telegram alert through romva.space: now if it can be sent, else at the next looks (for 30 minutes)."""
+        browser.outbox.append({"path": path, "body": body, "at": time.time()})
+        del browser.outbox[:-10]
+        self.flush_alerts(browser, _targets(browser.port) or [])
+
+    def flush_alerts(self, browser: Browser, targets: list[dict]) -> None:
+        while browser.outbox:
+            item = browser.outbox[0]
+            if time.time() - item["at"] > ALERT_KEEP_S:
+                browser.outbox.pop(0)
+                _log.info("Telegram alert on port %s dropped (could not be sent in time): %s", browser.port, _alert_words(item))
+                continue
+            outcome = self._send_alert(browser, targets, item["path"], item["body"])
+            if outcome is None:
+                return  # no way to send it now: the next look tries again
+            browser.outbox.pop(0)
+            _log.info("Telegram alert on port %s (%s): %s", browser.port, _alert_words(item), outcome)
+            if outcome == "sent to Telegram":
+                self.say(f"Telegram alert sent: {_alert_words(item)}")
+
+    def _send_alert(self, browser: Browser, targets: list[dict], path: str, body: dict) -> str | None:
+        """Through Romva Apply / betaR in that Chrome; the Resume agent's Chrome through the app. None: try again later."""
+        expression = f"({TELL_ROMVA_FN})({json.dumps(path)}, {json.dumps(body)})"
+        for worker in targets:
+            if worker.get("type") != "service_worker" or not str(worker.get("url", "")).startswith("chrome-extension://") \
+                    or not worker.get("webSocketDebuggerUrl"):
+                continue
+            try:
+                with Cdp(worker["webSocketDebuggerUrl"]) as sw:
+                    if not re.search(r"romva|betar", str(sw.eval("chrome.runtime.getManifest().name", 5)), re.I):
+                        continue
+                    outcome = str(sw.eval(expression, 25))
+            except CdpError:
+                continue
+            return None if outcome.startswith("again:") else outcome
+        if browser.port == AGENT_PORT and self.on_alert:
+            try:
+                return self.on_alert(path, body)
+            except Exception as error:  # noqa: BLE001 - the app's sender must never stop the bot
+                _log.warning("the app could not send a Telegram alert: %s", error)
+        # No romva extension awake in that Chrome yet (its service worker sleeps between alarms): later.
+        return None
+
     # -------------------------------------------------------------- signing in
     def give_up(self, browser: Browser, why: str) -> None:
         browser.gave_up = why
         self.say(f"stopped on port {browser.port}: {why}. Not trying again until ChatGPT is signed in there "
                  "(sign in by hand in that window).", "WARN")
+        # Telegram: "need you chatgpt sign-in: it asks for a code · Dec 1 15:42 EST".
+        self.alert(browser, "/api/telegram/sign-in", {"site": "chatgpt", "stopped": why})
 
     def sign_in(self, browser: Browser, tab: dict) -> None:
         self.say(f"ChatGPT is signed out on port {browser.port}: signing in as {self.email}")
@@ -432,6 +543,8 @@ class ChatGptLoginBot:
             browser.signed_out_seen = False
             self.say(f"signed in to ChatGPT on port {browser.port}")
             self.resume_maker(browser)
+            # romva.space's alerts for this sign-out are over: the next one is sent again (no message for this).
+            self.alert(browser, "/api/telegram/ai", {"site": "chatgpt", "problem": None})
         else:
             self.give_up(browser, outcome)
 
@@ -519,15 +632,18 @@ def setup_file_log() -> None:
     _log.setLevel(logging.INFO)
 
 
-def start(sink: Callable[[str, str], None] | None = None) -> ChatGptLoginBot | None:
-    """The app's start: the bot in the background, unless websocket-client is missing."""
+def start(sink: Callable[[str, str], None] | None = None, on_alert: AlertSender | None = None) -> ChatGptLoginBot | None:
+    """The app's start: the bot in the background, unless websocket-client is missing.
+
+    `on_alert`: the app's sender of Telegram alerts for the Resume agent's Chrome (which has no extension).
+    """
     setup_file_log()
     try:
         import websocket  # noqa: F401
     except ImportError:
         _log.warning("websocket-client is not installed: the ChatGPT sign-in bot is off (pip install websocket-client)")
         return None
-    bot = ChatGptLoginBot(sink=sink)
+    bot = ChatGptLoginBot(sink=sink, on_alert=on_alert)
     bot.start_in_background()
     return bot
 
