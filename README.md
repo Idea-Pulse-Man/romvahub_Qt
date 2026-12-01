@@ -20,7 +20,7 @@ backend in `../backend`). It never connects to the database itself.
 | Screen | What you do there |
 |---|---|
 | **Upwork Dashboard** | Jobs saved today, in the last 7 and 30 days, and in all; per day; pay; clients; top skills; proposals; status. The Upwork Admin sees everyone's (or picks one user) and a table of each user's counts |
-| **Upwork Jobs** | The jobs saved with the betaU extension: search, filters, status per row, **Details…** (description, client, status and notes), **Open on Upwork**, **Delete** (for good; several at once) |
+| **Upwork Jobs** | The jobs saved with the betaU extension: search, filters, status per row, **Details…** (description, client, status and notes), **Open on Upwork**, **Delete** (to the **Trash**, several at once). In the Trash: **Put back**, or **Delete for good**; the server removes jobs for good 5 days after they were deleted |
 
 An account with Upwork only sees just these, Settings and (Upwork Admin) Users. A new sign-up sees "Waiting for
 access" until an admin gives it some. **Users** shows each account's Remote and Upwork access; the Super Admin sets

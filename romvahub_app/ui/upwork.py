@@ -1,7 +1,7 @@
 """The Upwork area: Upwork Dashboard and Upwork Jobs (the jobs the betaU extension saves), and the waiting page.
 
 An Upwork User sees the jobs they saved; the Upwork Admin sees everyone's and can pick one user. Deleting a job
-removes it from romva for good.
+moves it to the Trash: it can be put back, and the server removes it for good 5 days later.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .. import tasks, theme
 from ..state import AppState
 from .admin import _boxed, _dialog, _item, _message, _Page, _table, _when
-from .widgets import Card, button, label, page_header, stat_card
+from .widgets import Card, Segmented, button, label, page_header, stat_card
 
 STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("skipped", "Skipped")]
 STATUS_NAME = dict(STATUSES)
@@ -367,6 +367,12 @@ class UpworkJobsPage(_Page):
         self.jobs: list[dict] = []
         self.page = 1
         self.total = 0
+        self.trash = False
+        self.trash_days = 5
+        # Jobs | Trash: deleted jobs wait in the Trash for 5 days, then the server removes them for good.
+        self.view = Segmented([("jobs", "Jobs"), ("trash", "Trash")], "jobs")
+        self.view.changed.connect(self._set_view)
+        self.head.insertWidget(1, self.view, 0, Qt.AlignTop)
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -394,6 +400,7 @@ class UpworkJobsPage(_Page):
         headers = ["Job", "Pay", "Client", "Proposals", "Posted", "Saved", "Status"]
         if self.admin:
             headers.insert(6, "By")
+        self.headers = headers
         self.table = _table(headers)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.horizontalHeader().setStretchLastSection(False)
@@ -411,8 +418,9 @@ class UpworkJobsPage(_Page):
         actions.setSpacing(8)
         self.open_btn = button("Open on Upwork", "", self._open)
         self.details_btn = button("Details…", "", self._details)
-        self.delete_btn = button("Delete", "", self._delete, "Removes the job from romva for good")
-        for btn in (self.open_btn, self.details_btn, self.delete_btn):
+        self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Upwork Jobs")
+        self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
+        for btn in (self.open_btn, self.details_btn, self.restore_btn, self.delete_btn):
             actions.addWidget(btn)
         actions.addStretch(1)
         self.count = label("", "Muted")
@@ -435,6 +443,14 @@ class UpworkJobsPage(_Page):
         self.page = 1
         self.reload()
 
+    def _set_view(self, view: str) -> None:
+        self.trash = view == "trash"
+        labels = list(self.headers)
+        labels[5] = "Deleted" if self.trash else "Saved"
+        labels[-1] = "Removed for good" if self.trash else "Status"
+        self.table.setHorizontalHeaderLabels(labels)
+        self._first_page()
+
     def _go_page(self, page: int) -> None:
         last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = min(max(1, page), last)
@@ -449,6 +465,8 @@ class UpworkJobsPage(_Page):
                            ("userId", self.user)):
             if combo is not None and combo.currentData():
                 params[key] = combo.currentData()
+        if self.trash:
+            params["trash"] = "true"
         tasks.run(lambda: self.state.api.request("GET", "/api/upwork/jobs", params=params), self._show, self.failed,
                   owner=self)
 
@@ -456,6 +474,9 @@ class UpworkJobsPage(_Page):
         self.state.mark_online()
         self.jobs = list(data.get("items") or [])
         self.total = int(data.get("total") or 0)
+        self.trash_days = int(data.get("trashDays") or 5)
+        trash_count = int(data.get("trashCount") or 0)
+        self.view.buttons["trash"].setText(f"Trash ({trash_count})" if trash_count else "Trash")
         t = self.table
         t.setRowCount(len(self.jobs))
         for r, j in enumerate(self.jobs):
@@ -469,13 +490,17 @@ class UpworkJobsPage(_Page):
             t.setItem(r, 2, _item(client, muted=not c.get("paymentVerified")))
             t.setItem(r, 3, _item(j.get("proposals") or "—"))
             t.setItem(r, 4, _item(_ago(j.get("postedAt")), muted=True))
-            t.setItem(r, 5, _item(_ago(j.get("createdAt")), muted=True))
+            t.setItem(r, 5, _item(_ago(j.get("deletedAt") if self.trash else j.get("createdAt")), muted=True))
             col = 6
             if self.admin:
                 t.setItem(r, 6, _item((j.get("scrapedBy") or {}).get("name", ""), muted=True))
                 col = 7
-            t.setItem(r, col, _item(""))
-            t.setCellWidget(r, col, self._status_combo(j))
+            if self.trash:
+                t.removeCellWidget(r, col)
+                t.setItem(r, col, _item(_when(j.get("purgeAt"), with_time=False)))
+            else:
+                t.setItem(r, col, _item(""))
+                t.setCellWidget(r, col, self._status_combo(j))
         last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
         start = (self.page - 1) * PAGE_SIZE + 1 if self.total else 0
         self.count.setText(f"{start}–{start + len(self.jobs) - 1 if self.jobs else 0} of {self.total}")
@@ -507,13 +532,21 @@ class UpworkJobsPage(_Page):
         self.open_btn.setEnabled(len(chosen) == 1)
         self.details_btn.setEnabled(len(chosen) == 1)
         self.delete_btn.setEnabled(bool(chosen))
-        self.delete_btn.setText(f"Delete {len(chosen)}" if len(chosen) > 1 else "Delete")
+        many = f" {len(chosen)}" if len(chosen) > 1 else ""
+        self.delete_btn.setText(f"Delete{many} for good" if self.trash else f"Delete{many}")
+        self.delete_btn.setToolTip("Removed from romva now; can't be undone" if self.trash
+                                   else f"To the Trash: removed for good after {self.trash_days} days")
+        self.restore_btn.setVisible(self.trash)
+        self.restore_btn.setEnabled(bool(chosen))
+        self.restore_btn.setText(f"Put back{many}")
 
     def _menu(self, pos) -> None:
         if not self._chosen():
             return
         menu = QMenu(self)
-        for btn in (self.open_btn, self.details_btn, self.delete_btn):
+        for btn in (self.open_btn, self.details_btn, self.restore_btn, self.delete_btn):
+            if btn.isHidden():
+                continue
             action = menu.addAction(btn.text(), btn.click)
             action.setEnabled(btn.isEnabled())
         menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -528,12 +561,25 @@ class UpworkJobsPage(_Page):
         if not chosen:
             return
         what = f"“{chosen[0].get('title', '')}”" if len(chosen) == 1 else f"these {len(chosen)} jobs"
-        if QMessageBox.question(self, "Delete", f"Delete {what} from romva? Nothing is kept, and it can't be undone.",
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if self.trash:
+            question = f"Delete {what} for good, now? Nothing is kept, and it can't be undone."
+        else:
+            question = (f"Move {what} to the Trash? You can put {'it' if len(chosen) == 1 else 'them'} back for "
+                        f"{self.trash_days} days; then {'it is' if len(chosen) == 1 else 'they are'} removed for good.")
+        if QMessageBox.question(self, "Delete", question, QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No if self.trash else QMessageBox.Yes) != QMessageBox.Yes:
             return
         ids = [j["id"] for j in chosen]
-        tasks.run(lambda: self.state.api.request("POST", "/api/upwork/jobs/delete", json_body={"ids": ids}),
+        path = "/api/upwork/jobs/purge" if self.trash else "/api/upwork/jobs/delete"
+        tasks.run(lambda: self.state.api.request("POST", path, json_body={"ids": ids}),
                   lambda _r: self.reload(), lambda e: QMessageBox.warning(self, "Delete", _message(e)), owner=self)
+
+    def _restore(self) -> None:
+        ids = [j["id"] for j in self._chosen()]
+        if not ids:
+            return
+        tasks.run(lambda: self.state.api.request("POST", "/api/upwork/jobs/restore", json_body={"ids": ids}),
+                  lambda _r: self.reload(), lambda e: QMessageBox.warning(self, "Put back", _message(e)), owner=self)
 
     def _details(self) -> None:
         chosen = self._chosen()
