@@ -21,7 +21,14 @@ from .resume_maker import ResumeMakerPage
 from .settings import SettingsPage
 from .storage import StoragePage
 from .icons import icon, pixmap
-from .widgets import Banner, Dot, app_icon, brand_mark, button, icon_button, label
+from .upwork import UpworkDashboardPage, UpworkJobsPage, WaitingPage
+from .widgets import Banner, Dot, Segmented, app_icon, brand_mark, button, icon_button, label
+
+# The two business areas' menus: (key, menu text, icon). Settings belongs to both.
+REMOTE_NAV = [("home", "Home", "home"), ("applications", "Applications", "list"),
+              ("maker", "Resume Maker", "sparkles"), ("profiles", "Profiles", "user")]
+UPWORK_NAV = [("upwork", "Upwork Dashboard", "home"), ("upwork_jobs", "Upwork Jobs", "briefcase")]
+AREA_HOME = {"remote": "applications", "upwork": "upwork"}
 
 # Admin pages, all inside the app: (key, menu text, icon, page class).
 ADMIN_PAGES = [("users", "Users", "users", UsersPage), ("tokens", "Tokens", "key", TokensPage),
@@ -43,6 +50,9 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self._quitting = False
         self._told_tray = False
+        s = state.session
+        # The area on screen: Remote (applications, Profiles, Resumes) or Upwork. Both: a switch in the menu.
+        self.area = "remote" if s.has_remote else "upwork"
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -60,28 +70,40 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.setObjectName("MainStack")
         main.addWidget(self.stack, 1)
-        main.addWidget(self._statusbar())
+        self.statusbar_frame = self._statusbar()
+        main.addWidget(self.statusbar_frame)
         root.addLayout(main, 1)
 
         from . import resume_actions
 
         resume_actions.MAKER = maker
-        self.home = HomePage(state, maker)
-        self.applications = ApplicationsPage(state, maker)
-        self.maker_page = ResumeMakerPage(state, maker)
-        self.profiles = ProfilesPage(state)
         self.settings = SettingsPage(state)
-        self.pages = {"home": self.home, "applications": self.applications, "maker": self.maker_page,
-                      "profiles": self.profiles, "settings": self.settings}
-        if self.state.session.is_admin:
+        self.pages = {"settings": self.settings}
+        self.home = self.applications = self.maker_page = self.profiles = None
+        if s.has_remote:
+            self.home = HomePage(state, maker)
+            self.applications = ApplicationsPage(state, maker)
+            self.maker_page = ResumeMakerPage(state, maker)
+            self.profiles = ProfilesPage(state)
+            self.pages.update({"home": self.home, "applications": self.applications, "maker": self.maker_page,
+                               "profiles": self.profiles})
+        if s.has_upwork:
+            self.pages["upwork"] = UpworkDashboardPage(state)
+            self.pages["upwork_jobs"] = UpworkJobsPage(state)
+        if s.is_admin:
             for key, _text, _icon, page_class in ADMIN_PAGES:
                 self.pages[key] = page_class(state)
+        elif s.is_upwork_admin:
+            self.pages["users"] = UsersPage(state)
+        if s.waiting:
+            self.pages["waiting"] = WaitingPage(state, self.sign_out.emit)
         for page in self.pages.values():
             self.stack.addWidget(page)
 
-        self.home.go_tab.connect(self._go_tab)
-        self.home.go_maker.connect(lambda: self.go("maker"))
-        self.applications.open_settings.connect(lambda: self.go("settings"))
+        if self.home:
+            self.home.go_tab.connect(self._go_tab)
+            self.home.go_maker.connect(lambda: self.go("maker"))
+            self.applications.open_settings.connect(lambda: self.go("settings"))
         self.settings.sign_out.connect(self.sign_out.emit)
         self.settings.switch_method.connect(self.switch_method.emit)
         self.settings.theme_changed.connect(self.theme_changed.emit)
@@ -95,7 +117,11 @@ class MainWindow(QMainWindow):
 
         self._tray()
         self.restyle()
-        self.go("applications")
+        if s.waiting:
+            self.set_area("remote", go_home=False)
+            self.stack.setCurrentWidget(self.pages["waiting"])
+        else:
+            self.set_area(self.area)
 
     # ------------------------------------------------------------------ chrome
     def _sidebar(self) -> QWidget:
@@ -117,13 +143,22 @@ class MainWindow(QMainWindow):
         lay.addLayout(brand)
         lay.addSpacing(16)
 
+        s = self.state.session
+        self.area_switch = None
+        if s.has_remote and s.has_upwork:
+            self.area_switch = Segmented([("remote", "Remote"), ("upwork", "Upwork")], self.area)
+            self.area_switch.changed.connect(self.set_area)
+            lay.addWidget(self.area_switch)
+            lay.addSpacing(10)
+
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
         self.nav_buttons: dict[str, QPushButton] = {}
         self.nav_icons: dict[str, str] = {}
-        for key, text, icon_name in (("home", "Home", "home"), ("applications", "Applications", "list"),
-                                     ("maker", "Resume Maker", "sparkles"), ("profiles", "Profiles", "user"),
-                                     ("settings", "Settings", "sliders")):
+        # Which area each menu item belongs to: "remote", "upwork", "shared" (Settings) or "users".
+        self.nav_area: dict[str, str] = {}
+
+        def add(key: str, text: str, icon_name: str, area: str) -> None:
             btn = button(f"  {text}", "NavButton", lambda _=False, k=key: self.go(k))
             btn.setCheckable(True)
             btn.setIconSize(QSize(18, 18))
@@ -131,19 +166,26 @@ class MainWindow(QMainWindow):
             self.nav.addButton(btn)
             self.nav_buttons[key] = btn
             self.nav_icons[key] = icon_name
+            self.nav_area[key] = area
             lay.addWidget(btn)
 
-        if self.state.session.is_admin:
-            lay.addWidget(label("ADMIN", "NavSection"))
+        if s.has_remote:
+            for key, text, icon_name in REMOTE_NAV:
+                add(key, text, icon_name, "remote")
+        if s.has_upwork:
+            for key, text, icon_name in UPWORK_NAV:
+                add(key, text, icon_name, "upwork")
+        add("settings", "Settings", "sliders", "shared")
+
+        self.admin_label = None
+        if s.is_admin or s.is_upwork_admin:
+            self.admin_label = label("ADMIN", "NavSection")
+            lay.addWidget(self.admin_label)
+        if s.is_admin:
             for key, text, icon_name, _page in ADMIN_PAGES:
-                btn = button(f"  {text}", "NavButton", lambda _=False, k=key: self.go(k))
-                btn.setCheckable(True)
-                btn.setIconSize(QSize(18, 18))
-                btn.toggled.connect(lambda _on: self._paint_nav())
-                self.nav.addButton(btn)
-                self.nav_buttons[key] = btn
-                self.nav_icons[key] = icon_name
-                lay.addWidget(btn)
+                add(key, text, icon_name, "users" if key == "users" else "remote")
+        elif s.is_upwork_admin:
+            add("users", "Users", "users", "users")
 
         lay.addStretch(1)
         conn = QFrame()
@@ -192,6 +234,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.profile_btn)
 
         search_box = QWidget()
+        self.search_box = search_box
         sl = QHBoxLayout(search_box)
         sl.setContentsMargins(0, 0, 0, 0)
         self.search = QLineEdit()
@@ -242,6 +285,8 @@ class MainWindow(QMainWindow):
         return bar
 
     def _search(self, text: str) -> None:
+        if self.applications is None:
+            return
         if self.stack.currentWidget() is not self.applications:
             self.go("applications")
         self.applications.set_search(text)
@@ -292,6 +337,7 @@ class MainWindow(QMainWindow):
         self.tray_maker = QAction("Start Resume Maker", menu)
         self.tray_maker.triggered.connect(self._toggle_maker)
         menu.addAction(self.tray_maker)
+        self.tray_maker.setVisible(self.state.session.has_remote)
         menu.addSeparator()
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
@@ -300,10 +346,51 @@ class MainWindow(QMainWindow):
             self.tray.show()
 
     # ------------------------------------------------------------------ behaviour
+    def _nav_visible(self, key: str) -> bool:
+        s = self.state.session
+        if s.waiting:
+            return key == "settings"
+        where = self.nav_area.get(key, "shared")
+        if where == "shared":
+            return True
+        if where == "users":
+            return (self.area == "remote" and s.is_admin) or (self.area == "upwork" and s.is_upwork_admin)
+        return where == self.area
+
+    def set_area(self, area: str, go_home: bool = True) -> None:
+        """Show one area's menu, top bar and status bar; then its home page (unless a shared page is open)."""
+        s = self.state.session
+        if area == "upwork" and not s.has_upwork:
+            area = "remote"
+        if area == "remote" and not s.has_remote and s.has_upwork:
+            area = "upwork"
+        self.area = area
+        if self.area_switch:
+            self.area_switch.set_current(area)
+        for key, btn in self.nav_buttons.items():
+            btn.setVisible(self._nav_visible(key))
+        if self.admin_label:
+            admin_keys = {key for key, *_rest in ADMIN_PAGES}
+            self.admin_label.setVisible(any(self._nav_visible(k) for k in self.nav_buttons if k in admin_keys))
+        remote = area == "remote" and s.has_remote
+        self.profile_btn.setVisible(remote)
+        self.search_box.setVisible(remote)
+        self.statusbar_frame.setVisible(s.has_remote)
+        home = AREA_HOME[area]
+        if go_home and home in self.pages:
+            self.go(home)
+
     def go(self, key: str) -> None:
+        where = self.nav_area.get(key)
+        if where in ("remote", "upwork") and where != self.area:
+            self.set_area(where, go_home=False)
+        elif where == "users" and not self._nav_visible(key):
+            # Users from the other area's menu (an admin of only one area).
+            self.set_area("upwork" if self.area == "remote" else "remote", go_home=False)
         page = self.pages[key]
         self.stack.setCurrentWidget(page)
-        self.nav_buttons[key].setChecked(True)
+        if key in self.nav_buttons:
+            self.nav_buttons[key].setChecked(True)
 
     def _go_tab(self, tab: str) -> None:
         self.go("applications")
@@ -372,6 +459,8 @@ class MainWindow(QMainWindow):
         self.today.setText(f"Made this session: {self.maker.made_today}")
 
     def _toggle_maker(self) -> None:
+        if "maker" not in self.pages:
+            return  # the Resume Maker is Remote's
         if self.maker.running:
             self.maker.stop()
         else:

@@ -132,7 +132,8 @@ class Controller:
         self.window.theme_changed.connect(self.set_theme)
         self.state.signed_out.connect(self._ended)
         self.state.load_profiles()
-        if config.maker_autostart:
+        # The Resume Maker is Remote's: an Upwork-only account has nothing for it to make.
+        if config.maker_autostart and api.session.has_remote:
             def autostart():
                 if self.maker and self.state:
                     profile = self.state.request_profile if api.session.mode == "token" else None

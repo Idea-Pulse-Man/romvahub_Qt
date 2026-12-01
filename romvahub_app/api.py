@@ -139,6 +139,42 @@ class Session:
     def is_super_admin(self) -> bool:
         return self.is_admin and bool(self.user.get("superAdmin"))
 
+    def level(self, area: str) -> str:
+        """This account's level in a business area ("remote" / "upwork"): "none", "user" or "admin"."""
+        if self.mode == "token":
+            return "user" if area == "remote" else "none"
+        user = self.user or {}
+        if user.get("superAdmin"):
+            return "admin"
+        value = user.get(area)
+        if value in ("none", "user", "admin"):
+            return value
+        # A server from before the Upwork area: every account is a Remote one.
+        if area == "remote":
+            return "admin" if user.get("role") == "admin" else "user"
+        return "none"
+
+    @property
+    def has_remote(self) -> bool:
+        return self.level("remote") != "none"
+
+    @property
+    def has_upwork(self) -> bool:
+        return self.level("upwork") != "none"
+
+    @property
+    def is_upwork_admin(self) -> bool:
+        return self.mode == "account" and self.level("upwork") == "admin"
+
+    @property
+    def is_any_admin(self) -> bool:
+        return self.is_admin or self.is_upwork_admin
+
+    @property
+    def waiting(self) -> bool:
+        """A sign-up no admin has given access to yet."""
+        return self.mode == "account" and not self.has_remote and not self.has_upwork
+
     @property
     def display_name(self) -> str:
         if self.mode == "token":
@@ -150,12 +186,18 @@ class Session:
 
     @property
     def role_label(self) -> str:
-        """Super Admin, Admin or User."""
+        """Super Admin; else the level in each area ("Admin", "Upwork User", "Admin · Upwork User")."""
         if self.is_super_admin:
             return "Super Admin"
-        if self.is_admin:
-            return "Admin"
-        return "User"
+        if self.waiting:
+            return "Waiting for access"
+        names = {"admin": "Admin", "user": "User"}
+        parts = []
+        if self.has_remote:
+            parts.append(names[self.level("remote")])
+        if self.has_upwork:
+            parts.append(f"Upwork {names[self.level('upwork')]}")
+        return " · ".join(parts) or "User"
 
 
 class Api:

@@ -1,8 +1,9 @@
 """Admin pages, inside the app (nothing opens the website): Users, Tokens, AI settings, Pipeline and Calendar.
 
-Roles: Super Admin (an admin who also makes Profile tokens), Admin and User.
-Any admin sets roles, but not their own and not the Super Admin's (the server
-checks this too).
+Access per area: Remote and Upwork, each No access / User / Admin. The Super
+Admin sets any level; a Remote Admin or an Upwork Admin gives or takes User in
+their own area. Nobody changes their own access or the Super Admin's (the
+server checks this too).
 """
 
 from __future__ import annotations
@@ -27,6 +28,53 @@ ROLE_CHOICES = [("Admin", "admin"), ("User", "user")]
 ROLE_CHIP = {"Super Admin": "interview", "Admin": "ready", "User": "applied"}
 AI_PROVIDERS = [("openai", "OpenAI"), ("anthropic", "Anthropic (Claude)"), ("gemini", "Google Gemini"),
                 ("deepseek", "DeepSeek")]
+
+
+LEVEL_NAME = {"none": "No access", "user": "User", "admin": "Admin"}
+LEVEL_CHIP = {"none": "draft", "user": "applied", "admin": "ready"}
+AREAS = [("remote", "Remote"), ("upwork", "Upwork")]
+
+
+def level_of(user: dict, area: str) -> str:
+    """The account's level in an area ("none", "user", "admin"), also from an older server."""
+    if user.get("superAdmin"):
+        return "admin"
+    value = user.get(area)
+    if value in LEVEL_NAME:
+        return value
+    if area == "remote":
+        return "admin" if user.get("role") == "admin" else "user"
+    return "none"
+
+
+def _session_level(session, area: str) -> str:
+    return session.level(area)
+
+
+def levels_for(session, user: dict | None, area: str) -> list[str]:
+    """The levels this admin may set in `area` (the server checks the same). Empty: not theirs to change."""
+    if session.is_super_admin:
+        return [] if user and (user.get("superAdmin") or user.get("id") == (session.user or {}).get("id")) \
+            else ["none", "user", "admin"]
+    if _session_level(session, area) != "admin":
+        return []
+    if user and (user.get("superAdmin") or user.get("id") == (session.user or {}).get("id")
+                 or level_of(user, area) == "admin"):
+        return []
+    return ["none", "user"]
+
+
+def can_manage(session, user: dict) -> bool:
+    """Email, password, status and delete: only an admin of every area the account is in."""
+    if session.is_super_admin:
+        return True
+    if user.get("superAdmin"):
+        return False
+    return all(level_of(user, area) == "none" or _session_level(session, area) == "admin" for area, _n in AREAS)
+
+
+def waiting(user: dict) -> bool:
+    return not user.get("superAdmin") and all(level_of(user, a) == "none" for a, _n in AREAS)
 
 
 def role_of(user: dict) -> str:
@@ -156,10 +204,11 @@ def _ok_cancel(dlg: QDialog, lay: QVBoxLayout, ok_text: str) -> QDialogButtonBox
 
 # ============================================================================ Users
 class UsersPage(_Page):
-    HEADERS = ["Name", "Email", "Role", "Status", "Applications", "Last sign-in", "Where"]
+    HEADERS = ["Name", "Email", "Remote", "Upwork", "Status", "Applications", "Upwork jobs", "Last sign-in", "Where"]
 
     def __init__(self, state: AppState):
-        super().__init__(state, "Users", "Sign-in accounts. Roles: Super Admin, Admin and User.")
+        super().__init__(state, "Users", "Sign-in accounts, and their access to Remote and Upwork. New sign-ups "
+                                         "wait here (“Waiting”) until you give them access.")
         self.users: list[dict] = []
         self.head.addWidget(button("Add user", "Primary", self._add), 0, Qt.AlignTop)
 
@@ -196,23 +245,25 @@ class UsersPage(_Page):
         t = self.table
         t.setRowCount(len(self.users))
         for r, u in enumerate(self.users):
-            role = role_of(u)
             suspended = u.get("status") == "suspended"
             t.setItem(r, 0, _item(u.get("displayName") or u.get("email", ""), u.get("id")))
             t.setItem(r, 1, _item(u.get("email", ""), muted=True))
-            t.setItem(r, 2, _item(""))
-            t.setCellWidget(r, 2, _chip_cell(role, ROLE_CHIP[role]))
-            t.setItem(r, 3, _item(""))
-            t.setCellWidget(r, 3, _chip_cell("Suspended" if suspended else "Active", "failed" if suspended else "draft"))
-            t.setItem(r, 4, _item(str(u.get("bidCount", 0))))
-            t.setItem(r, 5, _item(_when(u.get("lastLoginAt")), muted=True))
-            t.setItem(r, 6, _item(u.get("lastLoginLocation") or u.get("lastLoginIp") or "—", muted=True))
+            for col, (area, _name) in ((2, AREAS[0]), (3, AREAS[1])):
+                lvl = level_of(u, area)
+                text = "Super Admin" if u.get("superAdmin") else ("Waiting" if waiting(u) else LEVEL_NAME[lvl])
+                t.setItem(r, col, _item(""))
+                t.setCellWidget(r, col, _chip_cell(text, "interview" if waiting(u) else LEVEL_CHIP[lvl]))
+            t.setItem(r, 4, _item(""))
+            t.setCellWidget(r, 4, _chip_cell("Suspended" if suspended else "Active", "failed" if suspended else "draft"))
+            t.setItem(r, 5, _item(str(u.get("bidCount", 0))))
+            t.setItem(r, 6, _item(str(u.get("upworkJobCount", 0))))
+            t.setItem(r, 7, _item(_when(u.get("lastLoginAt")), muted=True))
+            t.setItem(r, 8, _item(u.get("lastLoginLocation") or u.get("lastLoginIp") or "—", muted=True))
             if u.get("id") == keep:
                 t.selectRow(r)
-        counts: dict[str, int] = {}
-        for u in self.users:
-            counts[role_of(u)] = counts.get(role_of(u), 0) + 1
-        self.count.setText("  ·  ".join(f"{counts[k]} {k}" for k in ROLE_CHIP if counts.get(k)))
+        waiting_count = sum(1 for u in self.users if waiting(u))
+        self.count.setText(f"{len(self.users)} accounts" + (f"  ·  {waiting_count} waiting for access"
+                                                           if waiting_count else ""))
         self._selection()
 
     def _current_id(self) -> str | None:
@@ -229,15 +280,20 @@ class UsersPage(_Page):
 
     def _selection(self) -> None:
         user = self._current()
+        session = self.state.session
         # The Super Admin's account is changed by the Super Admin only (the server says so too).
-        locked = bool(user) and bool(user.get("superAdmin")) and not self.state.session.is_super_admin
-        self.edit_btn.setEnabled(bool(user) and not locked)
+        locked = bool(user) and bool(user.get("superAdmin")) and not session.is_super_admin
+        changeable = bool(user) and (can_manage(session, user)
+                                     or any(levels_for(session, user, a) for a, _n in AREAS))
+        self.edit_btn.setEnabled(changeable and not locked)
         self.edit_btn.setToolTip("Only the Super Admin can change this account." if locked else "")
         self.history_btn.setEnabled(bool(user))
-        self.profiles_btn.setEnabled(bool(user) and user.get("role") != "admin")
-        self.profiles_btn.setToolTip("Admins work on every Profile." if user and user.get("role") == "admin"
-                                     else "Which Profiles this user works on")
-        plain = bool(user) and user.get("role") != "admin" and not self._is_me(user)
+        remote_user = bool(user) and level_of(user, "remote") == "user"
+        self.profiles_btn.setEnabled(session.is_admin and remote_user)
+        self.profiles_btn.setToolTip("Which Profiles this user works on" if remote_user
+                                     else "Only for Remote Users (admins work on every Profile).")
+        any_admin = bool(user) and any(level_of(user, a) == "admin" for a, _n in AREAS)
+        plain = bool(user) and not any_admin and not self._is_me(user) and can_manage(session, user)
         self.suspend_btn.setEnabled(plain)
         self.delete_btn.setEnabled(plain)
         self.suspend_btn.setText("Reactivate" if user and user.get("status") == "suspended" else "Suspend")
@@ -274,23 +330,32 @@ class UsersPage(_Page):
         password.setEchoMode(QLineEdit.Password)
         password.setPlaceholderText("At least 12 characters" if new else "Leave empty to keep the password")
         form.addRow("Password", password)
-        role = QComboBox()
-        for text, r in ROLE_CHOICES:
-            role.addItem(text, r)
-        current = "User" if new else role_of(user)
-        if current == "Super Admin":
-            role.insertItem(0, "Super Admin", "admin")
-            role.setCurrentIndex(0)
-            role.setEnabled(False)
-            role.setToolTip("The Super Admin stays an admin.")
-        else:
-            role.setCurrentIndex(max(0, role.findText(current)))
-        if not new and self._is_me(user):
-            role.setEnabled(False)
-            role.setToolTip("You can't change your own role.")
-        form.addRow("Role", role)
+        session = self.state.session
+        if not new and not can_manage(session, user):
+            for field in (email, password):
+                field.setEnabled(False)
+                field.setToolTip("This account is also in an area you don't run: ask the Super Admin.")
+        combos: dict[str, QComboBox] = {}
+        for area, name in AREAS:
+            combo = QComboBox()
+            allowed = levels_for(session, user, area)
+            if new:
+                current = "user" if (area == "remote" and session.is_admin) or (
+                    area == "upwork" and not session.is_admin and session.is_upwork_admin) else "none"
+            else:
+                current = level_of(user, area)
+            for lvl in ("none", "user", "admin"):
+                if lvl in allowed or lvl == current:
+                    combo.addItem(LEVEL_NAME[lvl], lvl)
+            combo.setCurrentIndex(max(0, combo.findData(current)))
+            combo.setEnabled(bool(allowed))
+            if not allowed:
+                combo.setToolTip("You can't change this." if not new else f"Only a {name} Admin gives {name} access.")
+            form.addRow(name, combo)
+            combos[area] = combo
         lay.addLayout(form)
-        lay.addWidget(label("Admin: everything, on every Profile. User: the Profiles you give them.", "Muted",
+        lay.addWidget(label("Remote: applications, Profiles and Resumes. Upwork: the Upwork jobs saved with betaU. "
+                            "Admin of an area: everything in it. Only the Super Admin makes admins.", "Muted",
                             wrap=True))
         buttons = _ok_cancel(dlg, lay, "Add user" if new else "Save")
 
@@ -302,18 +367,19 @@ class UsersPage(_Page):
             if (new or password.text()) and len(password.text()) < 12:
                 QMessageBox.warning(dlg, "Users", "The password must be at least 12 characters.")
                 return
-            r = role.currentData()
             if new:
-                body = {"email": mail, "password": password.text(), "role": r}
+                body = {"email": mail, "password": password.text(),
+                        "remote": combos["remote"].currentData(), "upwork": combos["upwork"].currentData()}
                 self._run(lambda: self.state.api.request("POST", "/api/admin/users", json_body=body))
             else:
                 body = {}
-                if mail != user.get("email"):
+                if email.isEnabled() and mail != user.get("email"):
                     body["email"] = mail
-                if password.text():
+                if password.isEnabled() and password.text():
                     body["password"] = password.text()
-                if role.isEnabled() and r != user.get("role"):
-                    body["role"] = r
+                for area, combo in combos.items():
+                    if combo.isEnabled() and combo.currentData() != level_of(user, area):
+                        body[area] = combo.currentData()
                 if not body:
                     dlg.accept()
                     return

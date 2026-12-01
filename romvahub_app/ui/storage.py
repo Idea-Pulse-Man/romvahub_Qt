@@ -179,6 +179,25 @@ class StoragePage(_Page):
         folder_lay.addLayout(row)
         self.lay.addWidget(folder_card)
 
+        # --- Weekly backup (Super Admin): what it holds. Upwork jobs are off by default.
+        self.weekly_card = Card()
+        weekly = self.weekly_card.body
+        weekly.addWidget(label("Weekly backup", "SectionTitle"))
+        weekly.addWidget(label("Every Sunday the server saves the whole database, and on the other nights only what "
+                               "changed (C:\\romva\\backups on the VPS). Everything of Remote is always in it.",
+                               "Muted", wrap=True))
+        self.backup_upwork = QCheckBox("Upwork jobs  (off by default: their table is kept, its rows are left out)")
+        self.backup_upwork.toggled.connect(self._set_backup_upwork)
+        weekly.addWidget(self.backup_upwork)
+        upwork_row = QHBoxLayout()
+        self.upwork_text = label("", "Muted", wrap=True)
+        upwork_row.addWidget(self.upwork_text, 1)
+        upwork_row.addWidget(button("Compact Upwork jobs", "", self._compact_upwork,
+                                    "Give the room of deleted Upwork jobs back to the database"))
+        weekly.addLayout(upwork_row)
+        self.lay.addWidget(self.weekly_card)
+        self.weekly_card.setVisible(state.session.is_super_admin)
+
         # --- Database (Super Admin)
         self.db_card = Card()
         db_lay = QVBoxLayout(self.db_card)
@@ -226,6 +245,13 @@ class StoragePage(_Page):
                                  f"{usage.get('files', 0)}{more} files, {_size(usage.get('bytes'))}")
 
     def _show_storage(self, data: dict) -> None:
+        weekly = data.get("weeklyBackup") or {}
+        self.backup_upwork.blockSignals(True)
+        self.backup_upwork.setChecked(bool(weekly.get("upwork")))
+        self.backup_upwork.blockSignals(False)
+        upwork = data.get("upwork") or {}
+        self.upwork_text.setText(f"{upwork.get('jobs', 0)} Upwork jobs, {_size(upwork.get('bytes'))}. Deleted jobs free "
+                                 "their room for new ones at once; Compact gives it back to the database.")
         db = data.get("database") or {}
         used, limit = int(db.get("bytes") or 0), int(db.get("limitBytes") or 1)
         self.db_bar.setRange(0, 1000)
@@ -248,6 +274,27 @@ class StoragePage(_Page):
                                   muted=not b.get("removedAt")))
             t.setItem(r, 6, _item(_when(b.get("restoredAt")) if b.get("restoredAt") else "—", muted=True))
         self._backup_selection()
+
+    # ------------------------------------------------------------------ Weekly backup
+    def _set_backup_upwork(self, on: bool) -> None:
+        def failed(error: Exception) -> None:
+            QMessageBox.warning(self, "Weekly backup", _message(error))
+            self.reload()
+
+        tasks.run(lambda: self.state.api.request("PUT", "/api/admin/storage/weekly-backup", json_body={"upwork": on}),
+                  lambda _r: self.state.mark_online(), failed, owner=self)
+
+    def _compact_upwork(self) -> None:
+        if QMessageBox.question(self, "Compact Upwork jobs",
+                                "Give the room of deleted Upwork jobs back to the database now? The Upwork jobs "
+                                "table pauses for a moment (betaU's saves wait, then go through).",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+            return
+        tasks.run(lambda: self.state.api.request("POST", "/api/admin/storage/upwork/compact", timeout=600),
+                  lambda r: (QMessageBox.information(self, "Compact Upwork jobs",
+                                                     f"The Upwork jobs went from {_size(r.get('bytesBefore'))} to "
+                                                     f"{_size(r.get('bytesAfter'))}."), self.reload()),
+                  lambda e: QMessageBox.warning(self, "Compact Upwork jobs", _message(e)), owner=self)
 
     # ------------------------------------------------------------------ Resume folder
     def _change_folder(self) -> None:
