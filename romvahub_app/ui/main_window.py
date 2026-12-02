@@ -27,7 +27,7 @@ from .widgets import Banner, Dot, Segmented, app_icon, brand_mark, button, icon_
 # The two business areas' menus: (key, menu text, icon). Settings belongs to both.
 REMOTE_NAV = [("home", "Home", "home"), ("applications", "Applications", "list"),
               ("maker", "Resume Maker", "sparkles"), ("profiles", "Profiles", "user")]
-UPWORK_NAV = [("upwork", "Upwork Dashboard", "home"), ("upwork_jobs", "Upwork Jobs", "briefcase")]
+UPWORK_NAV = [("upwork", "Dashboard", "home"), ("upwork_jobs", "Jobs", "briefcase")]
 AREA_HOME = {"remote": "applications", "upwork": "upwork"}
 
 # Admin pages, all inside the app: (key, menu text, icon, page class).

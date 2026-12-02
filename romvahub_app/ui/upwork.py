@@ -195,9 +195,9 @@ class BarList(QWidget):
 class UpworkDashboardPage(_Page):
     def __init__(self, state: AppState):
         admin = state.session.is_upwork_admin
-        super().__init__(state, "Upwork Dashboard",
-                         "The Upwork jobs every user saved with the betaU extension." if admin
-                         else "The Upwork jobs you saved with the betaU extension.")
+        super().__init__(state, "Dashboard",
+                         "The jobs every user saved with the betaU extension." if admin
+                         else "The jobs you saved with the betaU extension.")
         self.days = QComboBox()
         for days in (7, 30, 90):
             self.days.addItem(f"Last {days} days", days)
@@ -229,7 +229,7 @@ class UpworkDashboardPage(_Page):
         grid.addLayout(kpis)
 
         self.empty = Card()
-        self.empty.body.addWidget(label("No Upwork jobs yet", "SectionTitle"))
+        self.empty.body.addWidget(label("No jobs yet", "SectionTitle"))
         self.empty.body.addWidget(label(
             "Install the betaU extension in Chrome and sign in with this account. Then open a job on Upwork and click "
             "“Save to romva”, or open a search page and click “Watch this page” in the betaU popup.", "Muted", wrap=True))
@@ -362,8 +362,8 @@ class UpworkDashboardPage(_Page):
 class UpworkJobsPage(_Page):
     def __init__(self, state: AppState):
         self.admin = state.session.is_upwork_admin
-        super().__init__(state, "Upwork Jobs",
-                         "Every user's Upwork jobs." if self.admin else "The Upwork jobs you saved with betaU.")
+        super().__init__(state, "Jobs",
+                         "Every user's jobs." if self.admin else "The jobs you saved with betaU.")
         self.jobs: list[dict] = []
         self.page = 1
         self.total = 0
@@ -418,7 +418,7 @@ class UpworkJobsPage(_Page):
         actions.setSpacing(8)
         self.open_btn = button("Open on Upwork", "", self._open)
         self.details_btn = button("Details…", "", self._details)
-        self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Upwork Jobs")
+        self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
         self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
         for btn in (self.open_btn, self.details_btn, self.restore_btn, self.delete_btn):
             actions.addWidget(btn)
