@@ -600,11 +600,14 @@ class UpworkJobsPage(_Page):
             ("Connects", j.get("connects")), ("Posted", _when(j.get("postedAt"))), ("Saved", _when(j.get("createdAt"))),
         ]
         client = [
+            ("Name", c.get("name")), ("Company", c.get("company")),
             ("Country", ", ".join(x for x in (c.get("city"), c.get("country")) if x)),
             ("Payment", "Verified" if c.get("paymentVerified") else
              "Not verified" if c.get("paymentVerified") is False else None),
             ("Rating", f"{c['rating']:.2f} ({c.get('reviews') or 0} reviews)" if c.get("rating") is not None else None),
             ("Spent", _short_money(c.get("spent")) if c.get("spent") is not None else None),
+            ("Average rate paid", f"${c['avgHourly']:.2f}/hr" if c.get("avgHourly") is not None else None),
+            ("Hours paid for", f"{c['hours']:,}" if c.get("hours") is not None else None),
             ("Hires", c.get("hires")), ("Jobs posted", c.get("jobsPosted")),
             ("Hire rate", f"{c['hireRate']}%" if c.get("hireRate") is not None else None),
             ("Member since", c.get("memberSince")),
