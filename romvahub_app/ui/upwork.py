@@ -610,6 +610,8 @@ class UpworkJobsPage(_Page):
             ("Hours paid for", f"{c['hours']:,}" if c.get("hours") is not None else None),
             ("Hires", c.get("hires")), ("Jobs posted", c.get("jobsPosted")),
             ("Hire rate", f"{c['hireRate']}%" if c.get("hireRate") is not None else None),
+            ("Industry", c.get("industry")),
+            ("Company size", c.get("companySize")),
             ("Member since", c.get("memberSince")),
         ]
 
