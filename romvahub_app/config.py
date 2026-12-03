@@ -22,6 +22,9 @@ PAGE_SIZES = (5, 10, 25, 50, 100)
 DEFAULT_PAGE_SIZE = 5
 AI_SITES = (("chatgpt", "ChatGPT", "chatgpt.com"), ("deepseek", "DeepSeek", "chat.deepseek.com"),
             ("claude", "Claude", "claude.ai"), ("gemini", "Gemini", "gemini.google.com"))
+# The Start window's AIs (romva.space's make engine, asked in Chrome by Romva Apply / betaR): the same and Grok
+# (Romva Apply 3.8.0, betaR 2.7.0). The Resume Maker page's own agent (resume_agent) has no Grok: AI_SITES there.
+START_AI_SITES = AI_SITES + (("grok", "Grok", "grok.com"),)
 # How a resume is made: one prompt (one AI), or two (the first AI writes a draft, the second the resume from it).
 MAKER_METHODS = (("one", "One prompt"), ("two", "Two prompts"))
 # ChatGPT's Chat / Work mode, the models its model menu lists in each (2026-11-26; any other name can be

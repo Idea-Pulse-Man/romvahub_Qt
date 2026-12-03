@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import tasks
-from ..config import AI_SITES, CHATGPT_EFFORTS, CHATGPT_MODELS, CHATGPT_MODES, CLAUDE_MODELS, config
+from ..config import START_AI_SITES as AI_SITES, CHATGPT_EFFORTS, CHATGPT_MODELS, CHATGPT_MODES, CLAUDE_MODELS, config
 from ..state import ALL, AppState
 from .widgets import Segmented, label
 
@@ -123,6 +123,7 @@ class PartLine:
             "claude": self.stack.addWidget(_row(self.claude_model, self.thinking)),
             "deepseek": self.stack.addWidget(_row(self.deepthink, self.search)),
             "gemini": self.stack.addWidget(_row(label("Gemini's own default model", "Muted"))),
+            "grok": self.stack.addWidget(_row(label("Grok's own default model", "Muted"))),
         }
         self.ai.currentIndexChanged.connect(lambda _i: self.stack.setCurrentIndex(self.pages[self.site()]))
         self.stack.setCurrentIndex(self.pages[self.site()])
