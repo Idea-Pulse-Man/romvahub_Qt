@@ -2,15 +2,20 @@
 
 An Upwork User sees the jobs they saved; the Upwork Admin sees everyone's and can pick one user. Deleting a job
 moves it to the Trash: it can be put back, and the server removes it for good 5 days later.
+
+Live, like Vollna: when betaU saves a job the server says so at once (`LiveJobs`), and the new job appears at the
+top of Jobs without a reload, highlighted for a few seconds. Elsewhere in the list (another page, a search, a
+filter) a "3 new jobs · Show" button appears instead. The Dashboard's numbers follow.
 """
 
 from __future__ import annotations
 
+import threading
 import webbrowser
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QRectF, Qt, QTimeZone, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtCore import QObject, QRectF, Qt, QTimeZone, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialogButtonBox, QGridLayout, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QMessageBox,
     QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
@@ -305,6 +310,10 @@ class UpworkDashboardPage(_Page):
         self._timer.setInterval(60_000)
         self._timer.timeout.connect(lambda: self.isVisible() and self.reload())
         self._timer.start()
+        # New jobs from betaU change the numbers at once; the minute's check stays as a backup.
+        live = live_jobs(state)
+        live.events.connect(lambda _events: self.isVisible() and self.reload())
+        live.reopened.connect(lambda: self.isVisible() and self.reload())
 
     def reload(self) -> None:
         self.set_error("")
@@ -358,6 +367,48 @@ class UpworkDashboardPage(_Page):
             self.user.setCurrentIndex(i)
 
 
+# ============================================================================ live
+class LiveJobs(QObject):
+    """
+    The server's live Upwork jobs, read in a background thread (`Api.watch_upwork_jobs`): `events` carries each
+    batch of changes ({kind: new|updated|trashed|restored|deleted, id, userId}) to the pages, on the UI thread;
+    `reopened` says the connection dropped and is back (read what was missed). One per sign-in.
+    """
+
+    events = Signal(list)
+    reopened = Signal()
+
+    def __init__(self, state: AppState):
+        super().__init__(state)
+        self.state = state
+        self._stop = threading.Event()
+        state.signed_out.connect(lambda _reason: self._stop.set())
+        threading.Thread(target=self._run, name="upwork-live", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            self.state.api.watch_upwork_jobs(
+                lambda events: self.events.emit(list(events)),
+                lambda again: self.reopened.emit() if again else None,
+                self._stop,
+            )
+        except RuntimeError:
+            # The window closed while the thread was still reading: nothing left to tell.
+            pass
+
+
+def live_jobs(state: AppState) -> LiveJobs:
+    """The sign-in's one live connection, shared by the Dashboard and Jobs."""
+    live = getattr(state, "_upwork_live", None)
+    if live is None:
+        live = LiveJobs(state)
+        state._upwork_live = live
+    return live
+
+
+FRESH_MS = 6000
+
+
 # ============================================================================ jobs
 class UpworkJobsPage(_Page):
     def __init__(self, state: AppState):
@@ -396,6 +447,17 @@ class UpworkJobsPage(_Page):
         if self.user:
             bar.addWidget(self.user)
         self.lay.addLayout(bar)
+
+        # Live: new jobs from betaU. At the top of page 1 with no search or filter they appear there at once;
+        # anywhere else this button says how many came in, and shows them.
+        self._fresh: set[str] = set()
+        self._waiting: list[str] = []
+        self.new_btn = button("", "Primary", self._show_waiting, "Go to the top of Jobs and show the new jobs")
+        self.new_btn.hide()
+        self.lay.addWidget(self.new_btn, 0, Qt.AlignHCenter)
+        live = live_jobs(state)
+        live.events.connect(self._live)
+        live.reopened.connect(lambda: self._loaded_once and self.reload())
 
         headers = ["Job", "Pay", "Client", "Proposals", "Posted", "Saved", "Status"]
         if self.admin:
@@ -443,6 +505,76 @@ class UpworkJobsPage(_Page):
         self.page = 1
         self.reload()
 
+    # -------------------------------------------------------------- live
+    def _at_top(self) -> bool:
+        """Page 1 of Jobs, newest first, with no search or filter: where a new job shows up by itself."""
+        filters = [self.status, self.pay, self.verified] + ([self.user] if self.user else [])
+        return (self.page == 1 and not self.trash and not self.search.text().strip()
+                and self.sort.currentData() == "newest" and not any(c.currentData() for c in filters))
+
+    def _live(self, events: list) -> None:
+        if not self._loaded_once:
+            return
+        fresh = [str(e.get("id")) for e in events if e.get("kind") == "new" and e.get("id")]
+        if fresh and not self._at_top():
+            self._waiting = list(dict.fromkeys(self._waiting + fresh))
+            n = len(self._waiting)
+            self.new_btn.setText(f"↑  {n} new job{'s' if n != 1 else ''} · Show")
+            self.new_btn.show()
+            if len(fresh) == len(events):
+                return  # The list is left alone.
+        else:
+            self._fresh.update(fresh)
+        # Read the rows again in place (the ticked rows stay ticked).
+        self.reload()
+
+    def _show_waiting(self) -> None:
+        self._fresh.update(self._waiting)
+        self._waiting = []
+        self.new_btn.hide()
+        for combo in [self.status, self.pay, self.verified, self.sort] + ([self.user] if self.user else []):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        if self.trash:
+            self.view.set_current("jobs")
+            self.trash = False
+            self._set_view("jobs")
+            return
+        self._first_page()
+
+    def _paint_fresh(self) -> None:
+        """New jobs stand out for a few seconds."""
+        glow = QBrush(QColor(theme.colors().get("accent_soft", "#E7E9FC")))
+        for r in range(self.table.rowCount()):
+            item = self.table.item(r, 0)
+            jid = item.data(Qt.UserRole) if item else None
+            on = jid in self._fresh
+            for col in range(self.table.columnCount()):
+                cell = self.table.item(r, col)
+                if cell is not None:
+                    cell.setBackground(glow if on else QBrush())
+        if self._fresh:
+            shown = set(self._fresh)
+
+            def fade() -> None:
+                self._fresh -= shown
+                self._paint_fresh_off(shown)
+
+            QTimer.singleShot(FRESH_MS, fade)
+
+    def _paint_fresh_off(self, ids: set[str]) -> None:
+        for r in range(self.table.rowCount()):
+            item = self.table.item(r, 0)
+            if item and item.data(Qt.UserRole) in ids:
+                for col in range(self.table.columnCount()):
+                    cell = self.table.item(r, col)
+                    if cell is not None:
+                        cell.setBackground(QBrush())
+
     def _set_view(self, view: str) -> None:
         self.trash = view == "trash"
         labels = list(self.headers)
@@ -472,6 +604,8 @@ class UpworkJobsPage(_Page):
 
     def _show(self, data: dict) -> None:
         self.state.mark_online()
+        # The ticked rows stay ticked when the list is read again (live changes, Refresh).
+        keep = {j.get("id") for j in self._chosen()} if self.jobs else set()
         self.jobs = list(data.get("items") or [])
         self.total = int(data.get("total") or 0)
         self.trash_days = int(data.get("trashDays") or 5)
@@ -506,6 +640,18 @@ class UpworkJobsPage(_Page):
         self.count.setText(f"{start}–{start + len(self.jobs) - 1 if self.jobs else 0} of {self.total}")
         self.prev_btn.setEnabled(self.page > 1)
         self.next_btn.setEnabled(self.page < last)
+        if keep:
+            mode = self.table.selectionMode()
+            self.table.setSelectionMode(QAbstractItemView.MultiSelection)
+            for r, j in enumerate(self.jobs):
+                if j.get("id") in keep:
+                    self.table.selectRow(r)
+            self.table.setSelectionMode(mode)
+        if self._at_top() and self._waiting:
+            self._fresh.update(self._waiting)
+            self._waiting = []
+            self.new_btn.hide()
+        self._paint_fresh()
         self._selection()
 
     def _status_combo(self, job: dict) -> QComboBox:

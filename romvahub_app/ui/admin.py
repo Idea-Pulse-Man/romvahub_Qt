@@ -226,8 +226,15 @@ class UsersPage(_Page):
         self.history_btn = button("Sign-ins…", "", self._history)
         self.suspend_btn = button("Suspend", "", self._toggle_suspend)
         self.delete_btn = button("Delete", "", self._delete)
-        for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn):
+        # The Super Admin's switch on an admin: may they see, manage and use their users' API keys?
+        self.keys_btn = button("Keys: off", "", self._toggle_keys,
+                               "Can control users' API keys (off for every admin at first)")
+        for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn,
+                    self.keys_btn):
             actions.addWidget(btn)
+        # Only the Super Admin deletes accounts; an area admin suspends them instead.
+        self.delete_btn.setVisible(state.session.is_super_admin)
+        self.keys_btn.setVisible(state.session.is_super_admin)
         actions.addStretch(1)
         self.count = label("", "Muted")
         actions.addWidget(self.count)
@@ -295,17 +302,28 @@ class UsersPage(_Page):
         any_admin = bool(user) and any(level_of(user, a) == "admin" for a, _n in AREAS)
         plain = bool(user) and not any_admin and not self._is_me(user) and can_manage(session, user)
         self.suspend_btn.setEnabled(plain)
-        self.delete_btn.setEnabled(plain)
+        self.delete_btn.setEnabled(plain and session.is_super_admin)
         self.suspend_btn.setText("Reactivate" if user and user.get("status") == "suspended" else "Suspend")
         tip = "" if plain or not user else "Admins can't be suspended or deleted. Make them a User first."
         self.suspend_btn.setToolTip(tip)
         self.delete_btn.setToolTip(tip)
+        keys_admin = session.is_super_admin and any_admin and not bool(user.get("superAdmin"))
+        self.keys_btn.setEnabled(keys_admin)
+        on = bool(user) and bool(user.get("canControlKeys"))
+        self.keys_btn.setText("Keys: on" if on and keys_admin else "Keys: off")
+        self.keys_btn.setToolTip(
+            ("Can control users' API keys: on. Click to turn off." if on else
+             "Can control users' API keys: off. Click to turn on.") if keys_admin else
+            "Only for an admin: may they see, manage and use their users' API keys.")
 
     def _menu(self, pos) -> None:
         if not self._current():
             return
         menu = QMenu(self)
-        for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn):
+        for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn,
+                    self.keys_btn):
+            if not btn.isVisible():
+                continue
             action = menu.addAction(btn.text(), btn.click)
             action.setEnabled(btn.isEnabled())
         menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -411,9 +429,17 @@ class UsersPage(_Page):
         uid = user["id"]
         self._run(lambda: self.state.api.request("PATCH", f"/api/admin/users/{uid}", json_body=body))
 
+    def _toggle_keys(self) -> None:
+        user = self._current()
+        if not user or not self.keys_btn.isEnabled():
+            return
+        body = {"canControlKeys": not bool(user.get("canControlKeys"))}
+        uid = user["id"]
+        self._run(lambda: self.state.api.request("PATCH", f"/api/admin/users/{uid}", json_body=body))
+
     def _delete(self) -> None:
         user = self._current()
-        if not user:
+        if not user or not self.state.session.is_super_admin:
             return
         text, ok = _confirm_text(self, "Delete user",
                                  f"This deletes {user.get('email')} and every application filed under the account. "
