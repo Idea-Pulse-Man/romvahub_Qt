@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import QObject, QRectF, Qt, QTimeZone, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialogButtonBox, QGridLayout, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QDialogButtonBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox,
     QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -410,6 +410,32 @@ FRESH_MS = 6000
 
 
 # ============================================================================ jobs
+def _reach_cell(job: dict) -> QLabel:
+    """Contact: LinkedIn, email and phone (green when known, as on romva), then the phone number."""
+    reach = job.get("reach") or {}
+    colors = theme.colors()
+    finding = (job.get("linkedin") or {}).get("status") == "finding" or (job.get("contact") or {}).get("status") == "finding"
+
+    def mark(key: str, text: str) -> str:
+        color = colors["ok"] if reach.get(key) else colors["faint"]
+        return f"<span style='color:{color}'>{text}</span>"
+
+    phone = reach.get("phone")
+    html = " ".join((mark("linkedin", "<b>in</b>"), mark("email", "✉"), mark("phone", "☎")))
+    if phone:
+        html += f" <span>{phone}</span>"
+    cell = QLabel(html)
+    cell.setTextFormat(Qt.RichText)
+    cell.setContentsMargins(6, 0, 6, 0)
+    who = f" ({reach['person']})" if reach.get("person") else ""
+    lines = [f"{name}{who}: {reach.get(key) or ('finding…' if finding else 'not found yet')}"
+             for key, name in (("linkedin", "LinkedIn"), ("email", "Email"), ("phone", "Phone"))]
+    cell.setToolTip("\n".join(lines) + "\n\nFind people and contact info on romva (the job's page).")
+    # Clicks go through to the row (select, double-click for Details).
+    cell.setAttribute(Qt.WA_TransparentForMouseEvents)
+    return cell
+
+
 class UpworkJobsPage(_Page):
     def __init__(self, state: AppState):
         self.admin = state.session.is_upwork_admin
@@ -459,9 +485,9 @@ class UpworkJobsPage(_Page):
         live.events.connect(self._live)
         live.reopened.connect(lambda: self._loaded_once and self.reload())
 
-        headers = ["Job", "Pay", "Client", "Proposals", "Posted", "Saved", "Status"]
+        headers = ["Job", "Pay", "Client", "Contact", "Proposals", "Posted", "Saved", "Status"]
         if self.admin:
-            headers.insert(6, "By")
+            headers.insert(7, "By")
         self.headers = headers
         self.table = _table(headers)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -578,7 +604,7 @@ class UpworkJobsPage(_Page):
     def _set_view(self, view: str) -> None:
         self.trash = view == "trash"
         labels = list(self.headers)
-        labels[5] = "Deleted" if self.trash else "Saved"
+        labels[6] = "Deleted" if self.trash else "Saved"
         labels[-1] = "Removed for good" if self.trash else "Status"
         self.table.setHorizontalHeaderLabels(labels)
         self._first_page()
@@ -622,13 +648,15 @@ class UpworkJobsPage(_Page):
             client = (("✓ " if c.get("paymentVerified") else "") + (c.get("country") or "—")
                       + f" · {_short_money(c.get('spent'))} spent")
             t.setItem(r, 2, _item(client, muted=not c.get("paymentVerified")))
-            t.setItem(r, 3, _item(j.get("proposals") or "—"))
-            t.setItem(r, 4, _item(_ago(j.get("postedAt")), muted=True))
-            t.setItem(r, 5, _item(_ago(j.get("deletedAt") if self.trash else j.get("createdAt")), muted=True))
-            col = 6
+            t.setItem(r, 3, _item(""))
+            t.setCellWidget(r, 3, _reach_cell(j))
+            t.setItem(r, 4, _item(j.get("proposals") or "—"))
+            t.setItem(r, 5, _item(_ago(j.get("postedAt")), muted=True))
+            t.setItem(r, 6, _item(_ago(j.get("deletedAt") if self.trash else j.get("createdAt")), muted=True))
+            col = 7
             if self.admin:
-                t.setItem(r, 6, _item((j.get("scrapedBy") or {}).get("name", ""), muted=True))
-                col = 7
+                t.setItem(r, 7, _item((j.get("scrapedBy") or {}).get("name", ""), muted=True))
+                col = 8
             if self.trash:
                 t.removeCellWidget(r, col)
                 t.setItem(r, col, _item(_when(j.get("purgeAt"), with_time=False)))
