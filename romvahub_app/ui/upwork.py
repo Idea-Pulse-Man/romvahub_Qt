@@ -231,7 +231,7 @@ class UpworkDashboardPage(_Page):
         self.empty = Card()
         self.empty.body.addWidget(label("No jobs yet", "SectionTitle"))
         self.empty.body.addWidget(label(
-            "Install the betaU extension in Chrome and sign in with this account. Then open a job on Upwork and click "
+            "Install the betaU extension in Chrome and paste the token your Upwork Admin gives you. Then open a job on Upwork and click "
             "“Save to romva”, or open a search page and click “Watch this page” in the betaU popup.", "Muted", wrap=True))
         grid.addWidget(self.empty)
 
