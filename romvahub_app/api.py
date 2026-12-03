@@ -139,6 +139,42 @@ class Session:
     def is_super_admin(self) -> bool:
         return self.is_admin and bool(self.user.get("superAdmin"))
 
+    def level(self, area: str) -> str:
+        """This account's level in a business area ("remote" / "upwork"): "none", "user" or "admin"."""
+        if self.mode == "token":
+            return "user" if area == "remote" else "none"
+        user = self.user or {}
+        if user.get("superAdmin"):
+            return "admin"
+        value = user.get(area)
+        if value in ("none", "user", "admin"):
+            return value
+        # A server from before the Upwork area: every account is a Remote one.
+        if area == "remote":
+            return "admin" if user.get("role") == "admin" else "user"
+        return "none"
+
+    @property
+    def has_remote(self) -> bool:
+        return self.level("remote") != "none"
+
+    @property
+    def has_upwork(self) -> bool:
+        return self.level("upwork") != "none"
+
+    @property
+    def is_upwork_admin(self) -> bool:
+        return self.mode == "account" and self.level("upwork") == "admin"
+
+    @property
+    def is_any_admin(self) -> bool:
+        return self.is_admin or self.is_upwork_admin
+
+    @property
+    def waiting(self) -> bool:
+        """A sign-up no admin has given access to yet."""
+        return self.mode == "account" and not self.has_remote and not self.has_upwork
+
     @property
     def display_name(self) -> str:
         if self.mode == "token":
@@ -150,12 +186,18 @@ class Session:
 
     @property
     def role_label(self) -> str:
-        """Super Admin, Admin or User."""
+        """Super Admin; else the level in each area ("Admin", "Upwork User", "Admin · Upwork User")."""
         if self.is_super_admin:
             return "Super Admin"
-        if self.is_admin:
-            return "Admin"
-        return "User"
+        if self.waiting:
+            return "Waiting for access"
+        names = {"admin": "Admin", "user": "User"}
+        parts = []
+        if self.has_remote:
+            parts.append(names[self.level("remote")])
+        if self.has_upwork:
+            parts.append(f"Upwork {names[self.level('upwork')]}")
+        return " · ".join(parts) or "User"
 
 
 class Api:
@@ -356,6 +398,64 @@ class Api:
             return response.status_code < 500
         except ApiError:
             return False
+
+    # ------------------------------------------------------------------ Upwork jobs, live
+    def watch_upwork_jobs(self, on_events, on_open, stop: threading.Event) -> None:
+        """
+        Listens to the server's live Upwork jobs (Server-Sent Events, `/api/upwork/jobs/live`) until `stop` is
+        set: each change (a new job betaU saved, one trashed, put back or deleted) goes to `on_events(list)`.
+        A dropped connection is opened again by itself, 2 seconds and then up to 30 seconds apart;
+        `on_open(again)` runs each time it is open (`again` after a drop: the page reads what it missed).
+        Blocking: run it in its own thread. Its own connection, so the other calls never wait behind it.
+        """
+        wait = 2.0
+        opened = 0
+        while not stop.is_set():
+            try:
+                bearer = self._bearer(None)
+                with httpx.Client(base_url=self.session.server, follow_redirects=True,
+                                  headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"},
+                                  timeout=httpx.Timeout(connect=15.0, read=75.0, write=15.0, pool=15.0)) as client:
+                    with client.stream("GET", "/api/upwork/jobs/live",
+                                       headers={"Authorization": f"Bearer {bearer}",
+                                                "Accept": "text/event-stream"}) as response:
+                        if response.status_code == 401 and self.session.mode == "account":
+                            with self.session._lock:
+                                self.session._access = None
+                            continue
+                        if response.status_code in (401, 403, 404):
+                            _log.info("Upwork live: not open to this account (%s)", response.status_code)
+                            return
+                        if response.status_code >= 400:
+                            raise ApiError(response.status_code, f"{response.status_code}")
+                        on_open(opened > 0)
+                        opened += 1
+                        wait = 2.0
+                        event = ""
+                        data = ""
+                        for line in response.iter_lines():
+                            if stop.is_set():
+                                return
+                            if line.startswith("event:"):
+                                event = line[6:].strip()
+                            elif line.startswith("data:"):
+                                data += line[5:].strip()
+                            elif line == "":
+                                if event == "jobs" and data:
+                                    try:
+                                        events = json.loads(data).get("events") or []
+                                    except ValueError:
+                                        events = []
+                                    if events:
+                                        on_events(events)
+                                event, data = "", ""
+            except (ApiError, httpx.HTTPError) as error:
+                if isinstance(error, ApiError) and error.status in (401, 403):
+                    return
+                _log.debug("Upwork live: connection dropped (%s)", error)
+            if stop.wait(wait):
+                return
+            wait = min(wait * 2, 30.0)
 
     # ------------------------------------------------------------------ data
     def profiles(self) -> list[dict]:

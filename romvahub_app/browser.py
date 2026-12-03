@@ -25,6 +25,8 @@ from .chrome import find_chrome
 from .config import app_dir, config, data_dir
 
 EXTENSION_NAME = "Romva Apply"
+# The app's Chrome's DevTools port (the Resume agent's Chrome is 9334, the local backend's 9333).
+DEVTOOLS_PORT = 9335
 
 
 def worker_name() -> str:
@@ -101,7 +103,9 @@ def extension_installed() -> bool:
 
 
 def _arguments(urls: list[str]) -> list[str]:
-    args = [f"--user-data-dir={profile_dir()}", "--no-first-run", "--no-default-browser-check"]
+    # DEVTOOLS_PORT (127.0.0.1 only): the ChatGPT sign-in bot (chatgpt_login.py) signs ChatGPT back in through it.
+    args = [f"--user-data-dir={profile_dir()}", "--no-first-run", "--no-default-browser-check",
+            f"--remote-debugging-port={DEVTOOLS_PORT}"]
     if config.proxy_host and config.proxy_port:
         args.append(f"--proxy-server=http://{config.proxy_host}:{config.proxy_port}")
         bypass = [part.strip() for part in config.proxy_bypass.replace(",", ";").split(";") if part.strip()]

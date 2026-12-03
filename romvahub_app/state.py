@@ -60,6 +60,13 @@ class AppState(QObject):
         return self.session.mode == "account"
 
     def load_profiles(self) -> None:
+        if not self.session.has_remote:
+            # An Upwork-only account (or one waiting for access) has no Profiles: the Remote API says 403.
+            self.profiles = []
+            self.profiles_changed.emit()
+            self.set_profile(ALL, force=True)
+            return
+
         def done(rows):
             self._set_online(True)
             self.profiles = [self._normalise(p) for p in (rows or [])]

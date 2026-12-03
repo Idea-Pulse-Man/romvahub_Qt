@@ -14,6 +14,19 @@ backend in `../backend`). It never connects to the database itself.
 | **Profiles** | Edit the Profiles you work on: personal, contact, links, experience, education, job-form and EEO answers, resume and cover letter prompts, template, and Avoid lists |
 | **Settings** | Connection (email/password or tokens: add, remove, see "Revoked by admin"), rows per page, theme (light / dark / Windows), Chrome location, start with Windows |
 
+**Remote and Upwork.** An account can have access to Remote (the screens above), to Upwork, or both. With both, a
+**Remote | Upwork** switch at the top of the menu changes the menu. Upwork has:
+
+| Screen | What you do there |
+|---|---|
+| **Dashboard** (Upwork) | Jobs saved today, in the last 7 and 30 days, and in all; per day; pay; clients; top skills; proposals; status. The Upwork Admin sees everyone's (or picks one user) and a table of each user's counts |
+| **Jobs** (Upwork) | The jobs saved with the betaU extension: search, filters, status per row, **Details…** (description, client, status and notes), **Open on Upwork**, **Delete** (to the **Trash**, several at once). In the Trash: **Put back**, or **Delete for good**; the server removes jobs for good 5 days after they were deleted |
+
+An account with Upwork only sees just these, Settings and (Upwork Admin) Users. A new sign-up sees "Waiting for
+access" until an admin gives it some. **Users** shows each account's Remote and Upwork access; the Super Admin sets
+any level, an area's Admin gives or takes User in that area. **Storage** (Super Admin) has **Weekly backup → Upwork
+jobs** (off by default) and **Compact Upwork jobs**.
+
 Admins see every Profile, with an **All Profiles** choice and a Profile column. Their admin pages (Users, Tokens, AI
 settings, Pipeline, Calendar) open on the website for now.
 
