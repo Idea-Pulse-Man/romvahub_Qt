@@ -56,6 +56,15 @@ def _short_money(value) -> str:
     return f"${value:,.0f}"
 
 
+def _client_label(c: dict):
+    """The client's name, with the others the reviews name: "Jorge (also Carlos, Sofia)"."""
+    name = c.get("name")
+    if not name:
+        return None
+    others = [n for n in (c.get("names") or []) if n != name]
+    return f"{name} (also {', '.join(others)})" if others else name
+
+
 def pay_label(job: dict) -> str:
     kind = job.get("payType")
     if kind == "fixed":
@@ -774,7 +783,7 @@ class UpworkJobsPage(_Page):
             ("Connects", j.get("connects")), ("Posted", _when(j.get("postedAt"))), ("Saved", _when(j.get("createdAt"))),
         ]
         client = [
-            ("Name", c.get("name")), ("Company", c.get("company")),
+            ("Name", _client_label(c)), ("Company", c.get("company")),
             ("Country", ", ".join(x for x in (c.get("city"), c.get("country")) if x)),
             ("Payment", "Verified" if c.get("paymentVerified") else
              "Not verified" if c.get("paymentVerified") is False else None),
@@ -814,6 +823,30 @@ class UpworkJobsPage(_Page):
         status.setCurrentIndex(max(0, status.findData(j.get("status"))))
         row.addWidget(label("Status", "Muted"))
         row.addWidget(status)
+        # More than one person in the reviews (two on one account, or it changed hands):
+        # the newest first; picking another shows and contacts that one.
+        names = c.get("names") or []
+        if len(names) > 1:
+            person = QComboBox()
+            for i, name in enumerate(names):
+                person.addItem(f"{name} (newest)" if i == 0 else name, name)
+            person.setCurrentIndex(max(0, person.findData(c.get("name"))))
+            person.setToolTip("The reviews name more than one person. Pick the one to show and contact.")
+
+            def pick_person(_index: int) -> None:
+                name = person.currentData()
+                person.setEnabled(False)
+                tasks.run(
+                    lambda: self.state.api.request("PUT", f"/api/upwork/jobs/{j['id']}/client-person",
+                                                   json_body={"name": name}),
+                    lambda _r: (person.setEnabled(True), self.reload()),
+                    lambda e: (person.setEnabled(True), QMessageBox.warning(dlg, "Client's person", _message(e))),
+                    owner=self)
+
+            person.currentIndexChanged.connect(pick_person)
+            row.addSpacing(16)
+            row.addWidget(label("Client's person", "Muted"))
+            row.addWidget(person)
         row.addStretch(1)
         lay.addLayout(row)
         notes = QPlainTextEdit(j.get("notes") or "")
