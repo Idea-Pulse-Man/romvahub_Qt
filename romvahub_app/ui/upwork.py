@@ -420,29 +420,31 @@ FRESH_MS = 6000
 
 # ============================================================================ jobs
 def _reach_cell(job: dict) -> QLabel:
-    """Contact: LinkedIn, email and phone (green when known, as on romva), then the phone number."""
+    """Contact: LinkedIn, email and phone, green when known, as on romva (the number itself only in the tip)."""
     reach = job.get("reach") or {}
     colors = theme.colors()
-    finding = (job.get("linkedin") or {}).get("status") == "finding" or (job.get("contact") or {}).get("status") == "finding"
 
     def mark(key: str, text: str) -> str:
         color = colors["ok"] if reach.get(key) else colors["faint"]
         return f"<span style='color:{color}'>{text}</span>"
 
-    phone = reach.get("phone")
     html = " ".join((mark("linkedin", "<b>in</b>"), mark("email", "✉"), mark("phone", "☎")))
-    if phone:
-        html += f" <span>{phone}</span>"
     cell = QLabel(html)
     cell.setTextFormat(Qt.RichText)
     cell.setContentsMargins(6, 0, 6, 0)
+    # Clicks and hovering go through to the row (select, double-click for Details; the item's tip: _reach_tip).
+    cell.setAttribute(Qt.WA_TransparentForMouseEvents)
+    return cell
+
+
+def _reach_tip(job: dict) -> str:
+    """The contact cell's hover tip: the LinkedIn, email and phone number, only shown on hover."""
+    reach = job.get("reach") or {}
+    finding = (job.get("linkedin") or {}).get("status") == "finding" or (job.get("contact") or {}).get("status") == "finding"
     who = f" ({reach['person']})" if reach.get("person") else ""
     lines = [f"{name}{who}: {reach.get(key) or ('finding…' if finding else 'not found yet')}"
              for key, name in (("linkedin", "LinkedIn"), ("email", "Email"), ("phone", "Phone"))]
-    cell.setToolTip("\n".join(lines) + "\n\nFind people and contact info on romva (the job's page).")
-    # Clicks go through to the row (select, double-click for Details).
-    cell.setAttribute(Qt.WA_TransparentForMouseEvents)
-    return cell
+    return "\n".join(lines) + "\n\nFind people and contact info on romva (the job's page)."
 
 
 class UpworkJobsPage(_Page):
@@ -658,6 +660,8 @@ class UpworkJobsPage(_Page):
                       + f" · {_short_money(c.get('spent'))} spent")
             t.setItem(r, 2, _item(client, muted=not c.get("paymentVerified")))
             t.setItem(r, 3, _item(""))
+            # The cell lets the mouse through, so the hover tip is the item's.
+            t.item(r, 3).setToolTip(_reach_tip(j))
             t.setCellWidget(r, 3, _reach_cell(j))
             t.setItem(r, 4, _item(j.get("proposals") or "—"))
             t.setItem(r, 5, _item(_ago(j.get("postedAt")), muted=True))
