@@ -442,8 +442,15 @@ def _reach_tip(job: dict) -> str:
     reach = job.get("reach") or {}
     finding = (job.get("linkedin") or {}).get("status") == "finding" or (job.get("contact") or {}).get("status") == "finding"
     who = f" ({reach['person']})" if reach.get("person") else ""
-    lines = [f"{name}{who}: {reach.get(key) or ('finding…' if finding else 'not found yet')}"
-             for key, name in (("linkedin", "LinkedIn"), ("email", "Email"), ("phone", "Phone"))]
+    missing = "finding…" if finding else "not found yet"
+    lines = [f"LinkedIn{who}: {reach.get('linkedin') or missing}"]
+    # Every email and phone found (5 each at most), one per line.
+    for key, many, name in (("email", "emails", "Email"), ("phone", "phones", "Phone")):
+        values = [v for v in (reach.get(many) or []) if v] or ([reach[key]] if reach.get(key) else [])
+        if len(values) > 1:
+            lines.append(f"{name}{who}:\n  " + "\n  ".join(values))
+        else:
+            lines.append(f"{name}{who}: {values[0] if values else missing}")
     return "\n".join(lines) + "\n\nFind people and contact info on romva (the job's page)."
 
 
