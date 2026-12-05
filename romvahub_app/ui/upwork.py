@@ -10,14 +10,16 @@ filter) a "3 new jobs · Show" button appears instead. The Dashboard's numbers f
 
 from __future__ import annotations
 
+import re
 import threading
 import webbrowser
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimeZone, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter
+from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialogButtonBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox,
+    QAbstractItemView, QComboBox, QDialogButtonBox, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMenu, QMessageBox,
     QPlainTextEdit, QScrollArea, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
 )
 
@@ -77,6 +79,57 @@ def pay_label(job: dict) -> str:
             return f"{_money(lo if lo is not None else hi, True)}/hr"
         return "Hourly"
     return "—"
+
+
+def _dark() -> bool:
+    return theme.colors().get("name") == "dark"
+
+
+def _plain(n) -> str:
+    """14 → "14", 6.25 → "6.25", 1000 → "1,000"."""
+    return f"{n:,.0f}" if float(n).is_integer() else f"{n:,.2f}"
+
+
+def short_pay(job: dict) -> str:
+    """The list's Budget, short like the website: hourly "14 - 28" (no $ or /hr), fixed "$150"."""
+    kind = job.get("payType")
+    if kind == "fixed":
+        return _money(job.get("fixedBudget")) if job.get("fixedBudget") is not None else "fixed price"
+    if kind == "hourly":
+        rates = list(dict.fromkeys(n for n in (job.get("hourlyMin"), job.get("hourlyMax")) if n is not None))
+        return " - ".join(_plain(n) for n in rates) if rates else "hourly"
+    return "not specified"
+
+
+def weekly_hours(workload: str | None) -> str | None:
+    """"over" (more than 30 hrs a week), "under" (less), or None; as the website's weeklyHours."""
+    t = (workload or "").lower()
+    if "30" not in t:
+        return "over" if re.search(r"full[- ]time", t) else "under" if re.search(r"part[- ]time", t) else None
+    return "under" if re.search(r"less|under|<", t) else "over"
+
+
+def short_hours(job: dict) -> tuple[str, str | None]:
+    """Hours / week, short: "M 30" (green), "L 30" (blue), "Not" (to be determined), "---" (fixed price)."""
+    if job.get("payType") == "fixed":
+        return "---", None
+    workload = job.get("workload")
+    hours = weekly_hours(workload)
+    if hours == "over":
+        return "M 30", "#22C55E" if _dark() else "#15803D"
+    if hours == "under":
+        return "L 30", "#38BDF8" if _dark() else "#0369A1"
+    if not workload:
+        return "—", None
+    return ("Not" if "determined" in workload.lower() else workload), None
+
+
+def job_copy_text(job: dict) -> str:
+    """Copy job: the title, the whole description and the skills."""
+    parts = [(job.get("title") or "").strip(), (job.get("description") or job.get("snippet") or "").strip()]
+    if job.get("skills"):
+        parts.append("Skills: " + ", ".join(job["skills"]))
+    return "\n\n".join(p for p in parts if p)
 
 
 def _ago(value: str | None) -> str:
@@ -503,10 +556,13 @@ class UpworkJobsPage(_Page):
         live.events.connect(self._live)
         live.reopened.connect(lambda: self._loaded_once and self.reload())
 
-        headers = ["Job", "Pay", "Client", "Contact", "Proposals", "Posted", "Saved", "Status"]
+        headers = ["Job", "Budget", "Hours", "Client", "Country", "City", "Spent", "Contact", "Proposals", "Posted",
+                   "Saved", "Status"]
         if self.admin:
-            headers.insert(7, "By")
+            headers.insert(headers.index("Status"), "By")
         self.headers = headers
+        # Each column's place, by name (the admin's list has one more).
+        self.col = {name: i for i, name in enumerate(headers)}
         self.table = _table(headers)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.horizontalHeader().setStretchLastSection(False)
@@ -524,9 +580,12 @@ class UpworkJobsPage(_Page):
         actions.setSpacing(8)
         self.open_btn = button("Open on Upwork", "", self._open)
         self.details_btn = button("Details…", "", self._details)
+        self.copy_btn = button("Copy job", "", self._copy, "Copy the title, the whole description and the skills")
+        # Like Vollna's eye: a read job fades in the list; once more makes it unread again.
+        self.read_btn = button("Mark read", "", self._toggle_read)
         self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
         self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
-        for btn in (self.open_btn, self.details_btn, self.restore_btn, self.delete_btn):
+        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.restore_btn, self.delete_btn):
             actions.addWidget(btn)
         actions.addStretch(1)
         self.count = label("", "Muted")
@@ -622,7 +681,7 @@ class UpworkJobsPage(_Page):
     def _set_view(self, view: str) -> None:
         self.trash = view == "trash"
         labels = list(self.headers)
-        labels[6] = "Deleted" if self.trash else "Saved"
+        labels[self.col["Saved"]] = "Deleted" if self.trash else "Saved"
         labels[-1] = "Removed for good" if self.trash else "Status"
         self.table.setHorizontalHeaderLabels(labels)
         self._first_page()
@@ -657,32 +716,53 @@ class UpworkJobsPage(_Page):
         self.view.buttons["trash"].setText(f"Trash ({trash_count})" if trash_count else "Trash")
         t = self.table
         t.setRowCount(len(self.jobs))
+        col = self.col
+        red = QBrush(QColor("#EF4444" if _dark() else "#DC2626"))
         for r, j in enumerate(self.jobs):
             c = j.get("client") or {}
             skills = ", ".join((j.get("skills") or [])[:5])
             t.setItem(r, 0, _item(j.get("title", ""), j.get("id")))
             t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}")
-            t.setItem(r, 1, _item(pay_label(j)))
-            client = (("✓ " if c.get("paymentVerified") else "") + (c.get("country") or "—")
-                      + f" · {_short_money(c.get('spent'))} spent")
-            t.setItem(r, 2, _item(client, muted=not c.get("paymentVerified")))
-            t.setItem(r, 3, _item(""))
+            pay = _item(short_pay(j))
+            pay.setToolTip(pay_label(j))
+            if j.get("hourlyMin") is not None or j.get("hourlyMax") is not None or j.get("fixedBudget") is not None:
+                pay.setForeground(red)
+                font = pay.font()
+                font.setBold(True)
+                pay.setFont(font)
+            t.setItem(r, col["Budget"], pay)
+            text, colour = short_hours(j)
+            hours = _item(text, muted=colour is None)
+            hours.setToolTip(j.get("workload") or ("Fixed price: no hours a week" if text == "---" else ""))
+            if colour:
+                hours.setForeground(QBrush(QColor(colour)))
+            t.setItem(r, col["Hours"], hours)
+            name = _item(c.get("name") or "—", muted=not c.get("name"))
+            name.setToolTip(_client_label(c) or "")
+            t.setItem(r, col["Client"], name)
+            t.setItem(r, col["Country"], _item(c.get("country") or "—", muted=not c.get("country")))
+            t.setItem(r, col["City"], _item(c.get("city") or "—", muted=not c.get("city")))
+            spent = (("✓ " if c.get("paymentVerified") else "") + _short_money(c.get("spent")))
+            t.setItem(r, col["Spent"], _item(spent, muted=not c.get("paymentVerified")))
+            t.item(r, col["Spent"]).setToolTip("Payment verified" if c.get("paymentVerified") else "Payment not verified")
+            t.setItem(r, col["Contact"], _item(""))
             # The cell lets the mouse through, so the hover tip is the item's.
-            t.item(r, 3).setToolTip(_reach_tip(j))
-            t.setCellWidget(r, 3, _reach_cell(j))
-            t.setItem(r, 4, _item(j.get("proposals") or "—"))
-            t.setItem(r, 5, _item(_ago(j.get("postedAt")), muted=True))
-            t.setItem(r, 6, _item(_ago(j.get("deletedAt") if self.trash else j.get("createdAt")), muted=True))
-            col = 7
+            t.item(r, col["Contact"]).setToolTip(_reach_tip(j))
+            t.setCellWidget(r, col["Contact"], _reach_cell(j))
+            t.setItem(r, col["Proposals"], _item(j.get("proposals") or "—"))
+            t.setItem(r, col["Posted"], _item(_ago(j.get("postedAt")), muted=True))
+            t.setItem(r, col["Saved"], _item(_ago(j.get("deletedAt") if self.trash else j.get("createdAt")), muted=True))
             if self.admin:
-                t.setItem(r, 7, _item((j.get("scrapedBy") or {}).get("name", ""), muted=True))
-                col = 8
+                t.setItem(r, col["By"], _item((j.get("scrapedBy") or {}).get("name", ""), muted=True))
+            last_col = col["Status"]
             if self.trash:
-                t.removeCellWidget(r, col)
-                t.setItem(r, col, _item(_when(j.get("purgeAt"), with_time=False)))
+                t.removeCellWidget(r, last_col)
+                t.setItem(r, last_col, _item(_when(j.get("purgeAt"), with_time=False)))
             else:
-                t.setItem(r, col, _item(""))
-                t.setCellWidget(r, col, self._status_combo(j))
+                t.setItem(r, last_col, _item(""))
+                t.setCellWidget(r, last_col, self._status_combo(j))
+            if j.get("readAt"):
+                self._fade_row(r)
         last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
         start = (self.page - 1) * PAGE_SIZE + 1 if self.total else 0
         self.count.setText(f"{start}–{start + len(self.jobs) - 1 if self.jobs else 0} of {self.total}")
@@ -701,6 +781,51 @@ class UpworkJobsPage(_Page):
             self.new_btn.hide()
         self._paint_fresh()
         self._selection()
+
+    def _fade_row(self, r: int) -> None:
+        """A read job, like Vollna's: the whole line greyed out (the status box stays as it is)."""
+        faint = QBrush(QColor(theme.colors()["faint"]))
+        for col in range(self.table.columnCount()):
+            if col == self.col["Status"]:
+                continue
+            cell = self.table.item(r, col)
+            if cell is not None:
+                cell.setForeground(faint)
+        widget = self.table.cellWidget(r, self.col["Contact"])
+        if widget is not None:
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(0.4)
+            widget.setGraphicsEffect(effect)
+
+    def _toggle_read(self) -> None:
+        """Read (faded) or unread again: unread when every chosen job is read already."""
+        chosen = self._chosen()
+        if not chosen:
+            return
+        read = not all(j.get("readAt") for j in chosen)
+        self._mark_read([j["id"] for j in chosen], read)
+
+    def _mark_read(self, ids: list[str], read: bool) -> None:
+        def send():
+            for jid in ids:
+                self.state.api.request("PATCH", f"/api/upwork/jobs/{jid}", json_body={"read": read})
+
+        tasks.run(send, lambda _r: (self.state.mark_online(), self.reload()),
+                  lambda e: QMessageBox.warning(self, "Read", _message(e)), owner=self)
+
+    def _copy(self) -> None:
+        """Copy job: the list has only the start of the description, so the whole job is read first."""
+        chosen = self._chosen()
+        if len(chosen) != 1:
+            return
+        jid = chosen[0]["id"]
+        tasks.run(lambda: self.state.api.request("GET", f"/api/upwork/jobs/{jid}"),
+                  lambda j: (QGuiApplication.clipboard().setText(job_copy_text(j)), self._copied()),
+                  lambda e: QMessageBox.warning(self, "Copy job", _message(e)), owner=self)
+
+    def _copied(self) -> None:
+        self.copy_btn.setText("Copied ✓")
+        QTimer.singleShot(1500, lambda: self.copy_btn.setText("Copy job"))
 
     def _status_combo(self, job: dict) -> QComboBox:
         combo = QComboBox()
@@ -725,6 +850,10 @@ class UpworkJobsPage(_Page):
         chosen = self._chosen()
         self.open_btn.setEnabled(len(chosen) == 1)
         self.details_btn.setEnabled(len(chosen) == 1)
+        self.copy_btn.setEnabled(len(chosen) == 1)
+        self.read_btn.setVisible(not self.trash)
+        self.read_btn.setEnabled(bool(chosen))
+        self.read_btn.setText("Mark unread" if chosen and all(j.get("readAt") for j in chosen) else "Mark read")
         self.delete_btn.setEnabled(bool(chosen))
         many = f" {len(chosen)}" if len(chosen) > 1 else ""
         self.delete_btn.setText(f"Delete{many} for good" if self.trash else f"Delete{many}")
@@ -738,7 +867,7 @@ class UpworkJobsPage(_Page):
         if not self._chosen():
             return
         menu = QMenu(self)
-        for btn in (self.open_btn, self.details_btn, self.restore_btn, self.delete_btn):
+        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.restore_btn, self.delete_btn):
             if btn.isHidden():
                 continue
             action = menu.addAction(btn.text(), btn.click)
@@ -784,6 +913,10 @@ class UpworkJobsPage(_Page):
                   lambda e: QMessageBox.warning(self, "Details", _message(e)), owner=self)
 
     def _details_dialog(self, j: dict) -> None:
+        # Opening one's own job marks it read (the list fades it), as on the website.
+        me = (self.state.session.user or {}).get("id")
+        if not j.get("readAt") and not j.get("deletedAt") and (j.get("scrapedBy") or {}).get("id") == me:
+            self._mark_read([j["id"]], True)
         dlg, lay = _dialog(self, j.get("title", "Upwork job"), 860)
         c = j.get("client") or {}
         lay.addWidget(label(j.get("title", ""), "SectionTitle", wrap=True))
@@ -868,6 +1001,15 @@ class UpworkJobsPage(_Page):
         buttons = QDialogButtonBox()
         open_btn = buttons.addButton("Open on Upwork", QDialogButtonBox.ActionRole)
         open_btn.clicked.connect(lambda: webbrowser.open(j.get("url", "")))
+        copy_btn = buttons.addButton("Copy job", QDialogButtonBox.ActionRole)
+        copy_btn.setToolTip("Copy the title, the whole description and the skills")
+
+        def copy_job() -> None:
+            QGuiApplication.clipboard().setText(job_copy_text(j))
+            copy_btn.setText("Copied ✓")
+            QTimer.singleShot(1500, lambda: copy_btn.setText("Copy job"))
+
+        copy_btn.clicked.connect(copy_job)
         save = buttons.addButton("Save", QDialogButtonBox.AcceptRole)
         save.setObjectName("Primary")
         buttons.addButton(QDialogButtonBox.Close)
