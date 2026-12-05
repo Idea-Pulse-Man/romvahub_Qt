@@ -101,27 +101,25 @@ def short_pay(job: dict) -> str:
     return "not specified"
 
 
-def weekly_hours(workload: str | None) -> str | None:
-    """"over" (more than 30 hrs a week), "under" (less), or None; as the website's weeklyHours."""
-    t = (workload or "").lower()
-    if "30" not in t:
-        return "over" if re.search(r"full[- ]time", t) else "under" if re.search(r"part[- ]time", t) else None
-    return "under" if re.search(r"less|under|<", t) else "over"
+def company_info(c: dict) -> tuple[str, str | None, str]:
+    """The client's company, as the website's companyInfo: (main, more, kind).
 
-
-def short_hours(job: dict) -> tuple[str, str | None]:
-    """Hours / week, short: "M 30" (green), "L 30" (blue), "Not" (to be determined), "---" (fixed price)."""
-    if job.get("payType") == "fixed":
-        return "---", None
-    workload = job.get("workload")
-    hours = weekly_hours(workload)
-    if hours == "over":
-        return "M 30", "#22C55E" if _dark() else "#15803D"
-    if hours == "under":
-        return "L 30", "#38BDF8" if _dark() else "#0369A1"
-    if not workload:
-        return "—", None
-    return ("Not" if "determined" in workload.lower() else workload), None
+    kind "named": the company's own name or website, the one thing that stands out (violet, bold);
+    "info": only a size or an industry ("Mid-sized company", more "10-99 people"), in the normal colour;
+    "none": "Individual" or "Not shown", greyed.
+    """
+    size = c.get("companySize") or ""
+    individual = "individual" in size.lower()
+    sizes = [] if individual else [part.strip() for part in re.split(r"[()]", size)]
+    values = [v for v in [c.get("company"), c.get("website"), *sizes, c.get("industry")] if v]
+    if individual and not c.get("company") and not c.get("website"):
+        return "Individual", c.get("industry"), "none"
+    if values:
+        main, more = values[0], " · ".join(values[1:]) or None
+        return main, more, "named" if main in (c.get("company"), c.get("website")) else "info"
+    if (c.get("spent") or 0) >= 100_000 or (c.get("hires") or 0) >= 50:
+        return "Not shown", None, "none"
+    return "Individual", None, "none"
 
 
 def job_copy_text(job: dict) -> str:
@@ -556,7 +554,7 @@ class UpworkJobsPage(_Page):
         live.events.connect(self._live)
         live.reopened.connect(lambda: self._loaded_once and self.reload())
 
-        headers = ["Job", "Budget", "Hours", "Client", "Country", "City", "Spent", "Contact", "Proposals", "Posted",
+        headers = ["Job", "Budget", "Client", "Country", "City", "Company", "Spent", "Contact", "Proposals", "Posted",
                    "Saved", "Status"]
         if self.admin:
             headers.insert(headers.index("Status"), "By")
@@ -731,17 +729,23 @@ class UpworkJobsPage(_Page):
                 font.setBold(True)
                 pay.setFont(font)
             t.setItem(r, col["Budget"], pay)
-            text, colour = short_hours(j)
-            hours = _item(text, muted=colour is None)
-            hours.setToolTip(j.get("workload") or ("Fixed price: no hours a week" if text == "---" else ""))
-            if colour:
-                hours.setForeground(QBrush(QColor(colour)))
-            t.setItem(r, col["Hours"], hours)
             name = _item(c.get("name") or "—", muted=not c.get("name"))
             name.setToolTip(_client_label(c) or "")
             t.setItem(r, col["Client"], name)
             t.setItem(r, col["Country"], _item(c.get("country") or "—", muted=not c.get("country")))
             t.setItem(r, col["City"], _item(c.get("city") or "—", muted=not c.get("city")))
+            main, more, kind = company_info(c)
+            company = _item(main, muted=kind == "none")
+            company.setToolTip(" · ".join(x for x in (main, more) if x) if kind != "none" else
+                               "The job says nothing about a company" if main == "Individual" else
+                               "Upwork does not name this client's company, and neither does the job")
+            if kind == "named":
+                # Only a company's name stands out: violet and bold, like the website's box.
+                company.setForeground(QBrush(QColor("#A78BFA" if _dark() else "#6D28D9")))
+                font = company.font()
+                font.setBold(True)
+                company.setFont(font)
+            t.setItem(r, col["Company"], company)
             spent = (("✓ " if c.get("paymentVerified") else "") + _short_money(c.get("spent")))
             t.setItem(r, col["Spent"], _item(spent, muted=not c.get("paymentVerified")))
             t.item(r, col["Spent"]).setToolTip("Payment verified" if c.get("paymentVerified") else "Payment not verified")
