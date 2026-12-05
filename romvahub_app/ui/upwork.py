@@ -122,6 +122,29 @@ def company_info(c: dict) -> tuple[str, str | None, str]:
     return "Individual", None, "none"
 
 
+ROLE_WORDS = {"ceo": "CEO", "founder": "Founder", "cofounder": "Co-founder", "owner": "Owner"}
+
+
+def company_role(person: dict) -> str | None:
+    """The person's role in the company ("Founder & CEO"), when known; "Job poster" alone is not one."""
+    title = (person.get("title") or "").strip()
+    if title and title.lower() != "job poster":
+        return title
+    return ROLE_WORDS.get(person.get("role") or "")
+
+
+def client_person(job: dict) -> dict | None:
+    """The client's own card among the people: the same first name ("Justin" → "Justin Burns"); a client
+    with no name: the person picked, else the job poster."""
+    people = job.get("people") or []
+    name = ((job.get("client") or {}).get("name") or "").strip().lower()
+    first = name.split()[0] if name else ""
+    if first:
+        # A named client: only their own card (another person's role is not theirs).
+        return next((p for p in people if (p.get("name") or "").strip().lower().split()[:1] == [first]), None)
+    return next((p for p in people if p.get("right")), None) or next((p for p in people if p.get("role") == "poster"), None)
+
+
 def job_copy_text(job: dict) -> str:
     """Copy job: the title, the whole description and the skills."""
     parts = [(job.get("title") or "").strip(), (job.get("description") or job.get("snippet") or "").strip()]
@@ -535,7 +558,8 @@ class UpworkJobsPage(_Page):
         self.pay = self._combo([("", "Hourly or fixed"), ("hourly", "Hourly"), ("fixed", "Fixed price")])
         self.verified = self._combo([("", "Any client"), ("true", "Payment verified"), ("false", "Not verified")])
         self.sort = self._combo([("newest", "Newest saved"), ("oldest", "Oldest saved"), ("posted", "Newest posted"),
-                                 ("budget", "Highest pay"), ("spent", "Client spent most")])
+                                 ("budget", "Highest pay"), ("spent", "Client spent most"),
+                                 ("client", "Client A–Z"), ("country", "Country A–Z"), ("company", "Company A–Z")])
         for combo in (self.status, self.pay, self.verified, self.sort):
             bar.addWidget(combo)
         self.user = _users_combo(state, self._first_page) if self.admin else None
@@ -729,8 +753,14 @@ class UpworkJobsPage(_Page):
                 font.setBold(True)
                 pay.setFont(font)
             t.setItem(r, col["Budget"], pay)
-            name = _item(c.get("name") or "—", muted=not c.get("name"))
-            name.setToolTip(_client_label(c) or "")
+            # "Justin · Founder & CEO": the client's role in the company, when known; every person in the tip.
+            person = client_person(j)
+            role = company_role(person) if person else None
+            who = c.get("name") or (person or {}).get("name")
+            name = _item(" · ".join(x for x in (who, role) if x) or "—", muted=not who)
+            people = [" · ".join(x for x in (p.get("name"), company_role(p) or ("Job poster" if p.get("role") == "poster" else None)) if x)
+                      for p in (j.get("people") or [])]
+            name.setToolTip("\n".join([_client_label(c) or ""] + (["", "People:"] + people if people else [])).strip())
             t.setItem(r, col["Client"], name)
             t.setItem(r, col["Country"], _item(c.get("country") or "—", muted=not c.get("country")))
             t.setItem(r, col["City"], _item(c.get("city") or "—", muted=not c.get("city")))
