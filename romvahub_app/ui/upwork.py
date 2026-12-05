@@ -753,11 +753,10 @@ class UpworkJobsPage(_Page):
                 font.setBold(True)
                 pay.setFont(font)
             t.setItem(r, col["Budget"], pay)
-            # "Justin · Founder & CEO": the client's role in the company, when known; every person in the tip.
+            # The client's name only, no role (user, 12-05: the Job Title gets the room); every person with a role in the tip.
             person = client_person(j)
-            role = company_role(person) if person else None
             who = c.get("name") or (person or {}).get("name")
-            name = _item(" · ".join(x for x in (who, role) if x) or "—", muted=not who)
+            name = _item(who or "—", muted=not who)
             people = [" · ".join(x for x in (p.get("name"), company_role(p) or ("Job poster" if p.get("role") == "poster" else None)) if x)
                       for p in (j.get("people") or [])]
             name.setToolTip("\n".join([_client_label(c) or ""] + (["", "People:"] + people if people else [])).strip())
