@@ -528,6 +528,15 @@ def _reach_tip(job: dict) -> str:
     return "\n".join(lines) + "\n\nFind people and contact info on romva (the job's page)."
 
 
+# The headers that sort, and the server's sort for each (Saved = the order saved; in the Trash, Deleted /
+# Removed for good = the Trash's order). Each starts its own way: names A-Z, the rest newest / most first.
+HEAD_SORTS = {"Job": "title", "Budget": "budget", "Client": "client", "Country": "country", "City": "city",
+              "Company": "company", "Spent": "spent", "Contact": "contact", "Posted": "posted", "Saved": "newest",
+              "By": "savedBy"}
+SORT_START = {"newest": "desc", "budget": "desc", "spent": "desc", "contact": "desc", "posted": "desc",
+              "hours": "desc", "period": "desc", "review": "desc"}
+
+
 class UpworkJobsPage(_Page):
     def __init__(self, state: AppState):
         self.admin = state.session.is_upwork_admin
@@ -558,8 +567,14 @@ class UpworkJobsPage(_Page):
         self.pay = self._combo([("", "Hourly or fixed"), ("hourly", "Hourly"), ("fixed", "Fixed price")])
         self.verified = self._combo([("", "Any client"), ("true", "Payment verified"), ("false", "Not verified")])
         self.sort = self._combo([("newest", "Newest saved"), ("oldest", "Oldest saved"), ("posted", "Newest posted"),
-                                 ("budget", "Highest pay"), ("spent", "Client spent most"),
-                                 ("client", "Client A–Z"), ("country", "Country A–Z"), ("company", "Company A–Z")])
+                                 ("budget", "Highest pay"), ("spent", "Client spent most"), ("title", "Job title A–Z"),
+                                 ("client", "Client A–Z"), ("country", "Country A–Z"), ("city", "City A–Z"),
+                                 ("company", "Company A–Z"), ("hours", "Most hours / week"),
+                                 ("period", "Longest period"), ("review", "Best client review"),
+                                 ("contact", "Most contact info"), ("joined", "Oldest client"),
+                                 ("savedBy", "Saved by A–Z"), ("removed", "Removed soonest (Trash)")])
+        # A header clicked once more: the other way round, for that sort only.
+        self.sort_dir: tuple[str, str] | None = None
         for combo in (self.status, self.pay, self.verified, self.sort):
             bar.addWidget(combo)
         self.user = _users_combo(state, self._first_page) if self.admin else None
@@ -592,6 +607,9 @@ class UpworkJobsPage(_Page):
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         for col in range(1, len(headers)):
             header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        # A click on a header sorts by it (the server sorts: the list comes in pages); again, the other way round.
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._sort_clicked)
         self.table.doubleClicked.connect(lambda _i: self._details())
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
@@ -635,7 +653,8 @@ class UpworkJobsPage(_Page):
         """Page 1 of Jobs, newest first, with no search or filter: where a new job shows up by itself."""
         filters = [self.status, self.pay, self.verified] + ([self.user] if self.user else [])
         return (self.page == 1 and not self.trash and not self.search.text().strip()
-                and self.sort.currentData() == "newest" and not any(c.currentData() for c in filters))
+                and self.sort.currentData() == "newest" and self._sort_way() == "desc"
+                and not any(c.currentData() for c in filters))
 
     def _live(self, events: list) -> None:
         if not self._loaded_once:
@@ -702,11 +721,43 @@ class UpworkJobsPage(_Page):
 
     def _set_view(self, view: str) -> None:
         self.trash = view == "trash"
+        self._first_page()
+
+    def _sort_key_at(self, index: int) -> str | None:
+        name = self.headers[index] if 0 <= index < len(self.headers) else ""
+        if name in ("Saved", "Status") and self.trash:
+            return "removed"
+        return HEAD_SORTS.get(name)
+
+    def _sort_way(self) -> str:
+        key = self.sort.currentData()
+        if self.sort_dir and self.sort_dir[0] == key:
+            return self.sort_dir[1]
+        return SORT_START.get(key, "asc")
+
+    def _sort_clicked(self, index: int) -> None:
+        key = self._sort_key_at(index)
+        if not key:
+            return
+        if key == self.sort.currentData():
+            self.sort_dir = (key, "desc" if self._sort_way() == "asc" else "asc")
+            self._first_page()
+            return
+        self.sort_dir = None
+        i = self.sort.findData(key)
+        if i >= 0:
+            self.sort.setCurrentIndex(i)  # reloads
+
+    def _paint_headers(self) -> None:
         labels = list(self.headers)
         labels[self.col["Saved"]] = "Deleted" if self.trash else "Saved"
         labels[-1] = "Removed for good" if self.trash else "Status"
+        current = self.sort.currentData()
+        for i in range(len(labels)):
+            key = self._sort_key_at(i)
+            if key and key == current:
+                labels[i] += "  ↑" if self._sort_way() == "asc" else "  ↓"
         self.table.setHorizontalHeaderLabels(labels)
-        self._first_page()
 
     def _go_page(self, page: int) -> None:
         last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -715,7 +766,10 @@ class UpworkJobsPage(_Page):
 
     def reload(self) -> None:
         self.set_error("")
+        self._paint_headers()
         params = {"page": self.page, "pageSize": PAGE_SIZE, "sort": self.sort.currentData(), "tz": _tz()}
+        if self.sort_dir and self.sort_dir[0] == params["sort"]:
+            params["dir"] = self.sort_dir[1]
         if self.search.text().strip():
             params["q"] = self.search.text().strip()
         for key, combo in (("status", self.status), ("payType", self.pay), ("verified", self.verified),
