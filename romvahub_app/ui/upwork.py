@@ -917,16 +917,30 @@ class UpworkJobsPage(_Page):
         if not chosen:
             return
         what = f"“{chosen[0].get('title', '')}”" if len(chosen) == 1 else f"these {len(chosen)} jobs"
+        ids = [j["id"] for j in chosen]
         if self.trash:
             question = f"Delete {what} for good, now? Nothing is kept, and it can't be undone."
+            if QMessageBox.question(self, "Delete", question, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) != QMessageBox.Yes:
+                return
+            path = "/api/upwork/jobs/purge"
         else:
-            question = (f"Move {what} to the Trash? You can put {'it' if len(chosen) == 1 else 'them'} back for "
-                        f"{self.trash_days} days; then {'it is' if len(chosen) == 1 else 'they are'} removed for good.")
-        if QMessageBox.question(self, "Delete", question, QMessageBox.Yes | QMessageBox.No,
-                                QMessageBox.No if self.trash else QMessageBox.Yes) != QMessageBox.Yes:
-            return
-        ids = [j["id"] for j in chosen]
-        path = "/api/upwork/jobs/purge" if self.trash else "/api/upwork/jobs/delete"
+            # Move to Trash (can be put back) or Delete forever (skips the Trash, removed now).
+            box = QMessageBox(QMessageBox.Question, "Delete",
+                              f"Move {what} to the Trash? You can put {'it' if len(chosen) == 1 else 'them'} back for "
+                              f"{self.trash_days} days; then {'it is' if len(chosen) == 1 else 'they are'} removed "
+                              "for good.\n\nDelete forever skips the Trash: removed now, it can't be undone.", parent=self)
+            to_trash = box.addButton("Move to Trash", QMessageBox.AcceptRole)
+            forever = box.addButton("Delete forever", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(to_trash)
+            box.exec()
+            if box.clickedButton() is to_trash:
+                path = "/api/upwork/jobs/delete"
+            elif box.clickedButton() is forever:
+                path = "/api/upwork/jobs/delete-forever"
+            else:
+                return
         tasks.run(lambda: self.state.api.request("POST", path, json_body={"ids": ids}),
                   lambda _r: self.reload(), lambda e: QMessageBox.warning(self, "Delete", _message(e)), owner=self)
 
