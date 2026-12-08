@@ -104,22 +104,20 @@ def short_pay(job: dict) -> str:
 def company_info(c: dict) -> tuple[str, str | None, str]:
     """The client's company, as the website's companyInfo: (main, more, kind).
 
+    Only a name or a website is the company: a size ("2 people") or an industry is not (the user, 12-08).
     kind "named": the company's own name or website, the one thing that stands out (violet, bold);
-    "info": only a size or an industry ("Mid-sized company", more "10-99 people"), in the normal colour;
-    "none": "Individual" or "Not shown", greyed.
+    "none": "Not shown" (a company Upwork does not name) or "Individual", greyed, with the size and industry in more.
     """
-    size = c.get("companySize") or ""
+    size = (c.get("companySize") or "").strip()
     individual = "individual" in size.lower()
     sizes = [] if individual else [part.strip() for part in re.split(r"[()]", size)]
-    values = [v for v in [c.get("company"), c.get("website"), *sizes, c.get("industry")] if v]
-    if individual and not c.get("company") and not c.get("website"):
-        return "Individual", c.get("industry"), "none"
-    if values:
-        main, more = values[0], " · ".join(values[1:]) or None
-        return main, more, "named" if main in (c.get("company"), c.get("website")) else "info"
-    if (c.get("spent") or 0) >= 100_000 or (c.get("hires") or 0) >= 50:
-        return "Not shown", None, "none"
-    return "Individual", None, "none"
+    name = c.get("company") or c.get("website")
+    more = " · ".join(v for v in [c.get("website") if c.get("company") else None, *sizes, c.get("industry")] if v) or None
+    if name:
+        return name, more, "named"
+    company = not individual and (size or c.get("industry") or (c.get("spent") or 0) >= 100_000
+                                  or (c.get("hires") or 0) >= 50)
+    return ("Not shown" if company else "Individual"), more, "none"
 
 
 ROLE_WORDS = {"ceo": "CEO", "founder": "Founder", "cofounder": "Co-founder", "owner": "Owner"}
@@ -865,9 +863,9 @@ class UpworkJobsPage(_Page):
             t.setItem(r, col["City"], _item(c.get("city") or "—", muted=not c.get("city")))
             main, more, kind = company_info(c)
             company = _item(main, muted=kind == "none")
-            company.setToolTip(" · ".join(x for x in (main, more) if x) if kind != "none" else
-                               "The job says nothing about a company" if main == "Individual" else
-                               "Upwork does not name this client's company, and neither does the job")
+            why = (main if kind == "named" else "The job says nothing about a company" if main == "Individual"
+                   else "Upwork does not name this client's company, and neither does the job")
+            company.setToolTip(" · ".join(x for x in (why, more) if x))
             if kind == "named":
                 # Only a company's name stands out: violet and bold, like the website's box.
                 company.setForeground(QBrush(QColor("#A78BFA" if _dark() else "#6D28D9")))
