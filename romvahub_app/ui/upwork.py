@@ -146,8 +146,8 @@ def client_person(job: dict) -> dict | None:
 
 
 def job_pay_lines(job: dict) -> str:
-    """The pay lines under the title, as the website's jobPayLines: "Hourly rate: $14.00–$28.00/hr" plus
-    "Hours per week: Less than 30 hrs/week" (when the job says), or "Fixed price: $150"."""
+    """The pay line under the title, as the website's jobPayLines: "Hourly rate: $14.00–$28.00/hr" or
+    "Fixed price: $150" (no hours per week: the user's wish)."""
     kind = job.get("payType")
     if kind == "fixed":
         budget = job.get("fixedBudget")
@@ -155,15 +155,11 @@ def job_pay_lines(job: dict) -> str:
     if kind != "hourly":
         return ""
     rate = pay_label(job)
-    lines = [f"Hourly rate: {'not specified' if rate == 'Hourly' else rate}"]
-    workload = (job.get("workload") or "").strip()
-    if workload:
-        lines.append(f"Hours per week: {workload}")
-    return "\n".join(lines)
+    return f"Hourly rate: {'not specified' if rate == 'Hourly' else rate}"
 
 
 def job_copy_text(job: dict) -> str:
-    """Copy job: the title, the pay (hourly rate + hours per week, or fixed price), the whole description and the skills."""
+    """Copy job: the title, the pay (hourly rate or fixed price), the whole description and the skills."""
     parts = [(job.get("title") or "").strip(), job_pay_lines(job), (job.get("description") or job.get("snippet") or "").strip()]
     if job.get("skills"):
         parts.append("Skills: " + ", ".join(job["skills"]))
@@ -637,7 +633,7 @@ class UpworkJobsPage(_Page):
         actions.setSpacing(8)
         self.open_btn = button("Open on Upwork", "", self._open)
         self.details_btn = button("Details…", "", self._details)
-        self.copy_btn = button("Copy job", "", self._copy, "Copy the title, the pay (hourly rate + hours per week, or fixed price), the whole description and the skills")
+        self.copy_btn = button("Copy job", "", self._copy, "Copy the title, the pay (hourly rate or fixed price), the whole description and the skills")
         # Like Vollna's eye: a read job fades in the list; once more makes it unread again.
         self.read_btn = button("Mark read", "", self._toggle_read)
         self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
@@ -1120,7 +1116,7 @@ class UpworkJobsPage(_Page):
         open_btn = buttons.addButton("Open on Upwork", QDialogButtonBox.ActionRole)
         open_btn.clicked.connect(lambda: webbrowser.open(j.get("url", "")))
         copy_btn = buttons.addButton("Copy job", QDialogButtonBox.ActionRole)
-        copy_btn.setToolTip("Copy the title, the pay (hourly rate + hours per week, or fixed price), the whole description and the skills")
+        copy_btn.setToolTip("Copy the title, the pay (hourly rate or fixed price), the whole description and the skills")
 
         def copy_job() -> None:
             QGuiApplication.clipboard().setText(job_copy_text(j))
