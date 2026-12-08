@@ -176,12 +176,31 @@ def _ago(value: str | None) -> str:
     minutes = int((datetime.now(timezone.utc) - moment).total_seconds() // 60)
     if minutes < 1:
         return "just now"
+    # Short, like the website (the user's wish 12-08): "32 mins ago", "2h ago".
     if minutes < 60:
-        return f"{minutes} min ago"
+        return f"{minutes} min{'' if minutes == 1 else 's'} ago"
     hours = round(minutes / 60)
     if hours < 48:
-        return f"{hours} hour{'' if hours == 1 else 's'} ago"
+        return f"{hours}h ago"
     return f"{round(hours / 24)} days ago"
+
+
+# Long country names the list writes short, like the website (the user's wish 12-08); the tip keeps the full name.
+SHORT_COUNTRIES = {
+    "united states": "USA",
+    "united states of america": "USA",
+    "united kingdom": "UK",
+    "australia": "AUS",
+    "united arab emirates": "U Arab",
+}
+
+
+def short_country(country: str) -> str:
+    return SHORT_COUNTRIES.get(country.strip().lower(), country)
+
+
+# An important job's line (the website's amber), easy to see.
+IMPORTANT_BG = QColor(245, 158, 11, 60)
 
 
 def _users_combo(state: AppState, on_change) -> QComboBox:
@@ -598,6 +617,8 @@ class UpworkJobsPage(_Page):
         # Live: new jobs from betaU. At the top of page 1 with no search or filter they appear there at once;
         # anywhere else this button says how many came in, and shows them.
         self._fresh: set[str] = set()
+        # The jobs marked important on this page: their line is amber.
+        self._important: set[str] = set()
         self._waiting: list[str] = []
         self.new_btn = button("", "Primary", self._show_waiting, "Go to the top of Jobs and show the new jobs")
         self.new_btn.hide()
@@ -636,9 +657,12 @@ class UpworkJobsPage(_Page):
         self.copy_btn = button("Copy job", "", self._copy, "Copy the title, the pay (hourly rate or fixed price), the whole description and the skills")
         # Like Vollna's eye: a read job fades in the list; once more makes it unread again.
         self.read_btn = button("Mark read", "", self._toggle_read)
+        # Important: the line shows amber (each user marks their own copy); once more takes the mark off.
+        self.important_btn = button("Mark important", "", self._toggle_important)
         self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
         self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
-        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.restore_btn, self.delete_btn):
+        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.important_btn, self.restore_btn,
+                    self.delete_btn):
             actions.addWidget(btn)
         actions.addStretch(1)
         self.count = label("", "Muted")
@@ -713,7 +737,7 @@ class UpworkJobsPage(_Page):
             for col in range(self.table.columnCount()):
                 cell = self.table.item(r, col)
                 if cell is not None:
-                    cell.setBackground(glow if on else QBrush())
+                    cell.setBackground(glow if on else self._row_bg(jid))
         if self._fresh:
             shown = set(self._fresh)
 
@@ -730,7 +754,11 @@ class UpworkJobsPage(_Page):
                 for col in range(self.table.columnCount()):
                     cell = self.table.item(r, col)
                     if cell is not None:
-                        cell.setBackground(QBrush())
+                        cell.setBackground(self._row_bg(item.data(Qt.UserRole)))
+
+    def _row_bg(self, jid: str | None) -> QBrush:
+        """A line's own background: amber when the job is marked important, else none."""
+        return QBrush(IMPORTANT_BG) if jid in self._important else QBrush()
 
     def _set_view(self, view: str) -> None:
         self.trash = view == "trash"
@@ -799,6 +827,7 @@ class UpworkJobsPage(_Page):
         # The ticked rows stay ticked when the list is read again (live changes, Refresh).
         keep = {j.get("id") for j in self._chosen()} if self.jobs else set()
         self.jobs = list(data.get("items") or [])
+        self._important = {j.get("id") for j in self.jobs if j.get("importantAt")}
         self.total = int(data.get("total") or 0)
         self.trash_days = int(data.get("trashDays") or 5)
         trash_count = int(data.get("trashCount") or 0)
@@ -810,7 +839,9 @@ class UpworkJobsPage(_Page):
         for r, j in enumerate(self.jobs):
             c = j.get("client") or {}
             skills = ", ".join((j.get("skills") or [])[:5])
-            t.setItem(r, 0, _item(j.get("title", ""), j.get("id")))
+            # Important: a flag before the title, and the line amber (below, with _paint_fresh).
+            flag = "⚑ " if j.get("importantAt") else ""
+            t.setItem(r, 0, _item(flag + j.get("title", ""), j.get("id")))
             t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}")
             pay = _item(short_pay(j))
             pay.setToolTip(pay_label(j))
@@ -828,7 +859,9 @@ class UpworkJobsPage(_Page):
                       for p in (j.get("people") or [])]
             name.setToolTip("\n".join([_client_label(c) or ""] + (["", "People:"] + people if people else [])).strip())
             t.setItem(r, col["Client"], name)
-            t.setItem(r, col["Country"], _item(c.get("country") or "—", muted=not c.get("country")))
+            t.setItem(r, col["Country"], _item(short_country(c.get("country") or "") or "—", muted=not c.get("country")))
+            if c.get("country"):
+                t.item(r, col["Country"]).setToolTip(c["country"])
             t.setItem(r, col["City"], _item(c.get("city") or "—", muted=not c.get("city")))
             main, more, kind = company_info(c)
             company = _item(main, muted=kind == "none")
@@ -905,6 +938,21 @@ class UpworkJobsPage(_Page):
         read = not all(j.get("readAt") for j in chosen)
         self._mark_read([j["id"] for j in chosen], read)
 
+    def _toggle_important(self) -> None:
+        """Important (amber line) or not any more: unmarked when every chosen job is important already."""
+        chosen = self._chosen()
+        if not chosen:
+            return
+        important = not all(j.get("importantAt") for j in chosen)
+        ids = [j["id"] for j in chosen]
+
+        def send():
+            for jid in ids:
+                self.state.api.request("PATCH", f"/api/upwork/jobs/{jid}", json_body={"important": important})
+
+        tasks.run(send, lambda _r: (self.state.mark_online(), self.reload()),
+                  lambda e: QMessageBox.warning(self, "Important", _message(e)), owner=self)
+
     def _mark_read(self, ids: list[str], read: bool) -> None:
         def send():
             for jid in ids:
@@ -954,6 +1002,10 @@ class UpworkJobsPage(_Page):
         self.read_btn.setVisible(not self.trash)
         self.read_btn.setEnabled(bool(chosen))
         self.read_btn.setText("Mark unread" if chosen and all(j.get("readAt") for j in chosen) else "Mark read")
+        self.important_btn.setVisible(not self.trash)
+        self.important_btn.setEnabled(bool(chosen))
+        self.important_btn.setText("Unmark important" if chosen and all(j.get("importantAt") for j in chosen)
+                                   else "Mark important")
         self.delete_btn.setEnabled(bool(chosen))
         many = f" {len(chosen)}" if len(chosen) > 1 else ""
         self.delete_btn.setText(f"Delete{many} for good" if self.trash else f"Delete{many}")
@@ -967,7 +1019,8 @@ class UpworkJobsPage(_Page):
         if not self._chosen():
             return
         menu = QMenu(self)
-        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.restore_btn, self.delete_btn):
+        for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.important_btn, self.restore_btn,
+                    self.delete_btn):
             if btn.isHidden():
                 continue
             action = menu.addAction(btn.text(), btn.click)
