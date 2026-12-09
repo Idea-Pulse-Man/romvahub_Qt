@@ -26,6 +26,11 @@ FIXED = {"": 44, "No.": 52, "Found": 76, "Status": 168, "Resume": 112, "Cover le
 CENTERED = {"", "No.", "Found", "Status", "Resume", "Cover letter", "Actions"}
 SHARE = {"Company": 1.0, "Profile": 0.75, "Role": 1.45, "Location": 1.0}
 MINIMUM = {"Company": 120, "Profile": 90, "Role": 140, "Location": 100}
+# A click on one of these headers sorts the list by it (the server sorts: the list comes in pages);
+# a second click, the other way round. Each starts its own way: names A-Z, newest date, made first.
+SORT_KEYS = {"No.": "number", "Company": "company", "Profile": "candidate", "Role": "role", "Location": "location",
+             "Found": "bidDate", "Status": "status", "Resume": "resume", "Cover letter": "coverLetter"}
+SORT_START = {"bidDate": "desc", "resume": "desc", "coverLetter": "desc"}
 
 
 class ApplicationsPage(QWidget):
@@ -41,6 +46,8 @@ class ApplicationsPage(QWidget):
         # Opens on Ready; the first counts move it to Draft when nothing is Ready.
         self._auto_tab = True
         self.page = 1
+        self.sort_key = "number"
+        self.sort_dir: str | None = None
         self.total = 0
         self.total_pages = 1
         self.rows: list[dict] = []
@@ -118,6 +125,8 @@ class ApplicationsPage(QWidget):
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hh.setFixedHeight(42)
         hh.setSectionResizeMode(QHeaderView.Interactive)
+        hh.setSectionsClickable(True)
+        hh.sectionClicked.connect(self._sort_clicked)
         self.table.verticalHeader().setDefaultSectionSize(64)
         self.select_all = QCheckBox(hh)
         self.select_all.setToolTip("Select every Ready job on this page")
@@ -222,9 +231,12 @@ class ApplicationsPage(QWidget):
         search = self._search_text
         page = self.page
         api = self.state.api
+        sort_key, sort_dir = self.sort_key, self.sort_dir
 
         def fetch():
-            params = {"page": page, "pageSize": size, "sort": "number"}
+            params = {"page": page, "pageSize": size, "sort": sort_key}
+            if sort_dir:
+                params["dir"] = sort_dir
             if query.get("statuses"):
                 params["statuses"] = ",".join(query["statuses"])
             for key in ("hasResume", "needsRemake"):
@@ -328,6 +340,20 @@ class ApplicationsPage(QWidget):
     def _add_job(self) -> None:
         chrome.open_url(f"{self.state.session.server}/applications/new")
 
+    def _sort_way(self) -> str:
+        return self.sort_dir or SORT_START.get(self.sort_key, "asc")
+
+    def _sort_clicked(self, index: int) -> None:
+        name = next((n for n, i in getattr(self, "_col", {}).items() if i == index), None)
+        key = SORT_KEYS.get(name or "")
+        if not key:
+            return
+        if key == self.sort_key:
+            self.sort_dir = "desc" if self._sort_way() == "asc" else "asc"
+        else:
+            self.sort_key, self.sort_dir = key, None
+        self.reload(reset_page=True)
+
     def _render(self, message: str = "") -> None:
         c = theme.colors()
         self._style_icons()
@@ -339,7 +365,13 @@ class ApplicationsPage(QWidget):
         self.table.clear()
         self.table.setColumnCount(len(cols))
         for i, name in enumerate(cols):
-            head = QTableWidgetItem(name.upper())
+            key = SORT_KEYS.get(name)
+            arrow = ""
+            if key and key == self.sort_key:
+                arrow = "  ↑" if self._sort_way() == "asc" else "  ↓"
+            head = QTableWidgetItem(name.upper() + arrow)
+            if key:
+                head.setToolTip(f"Sorted by {name.lower()} · click for the other way round" if arrow else f"Sort by {name.lower()}")
             head.setTextAlignment((Qt.AlignHCenter if name in CENTERED else Qt.AlignLeft) | Qt.AlignVCenter)
             self.table.setHorizontalHeaderItem(i, head)
         self._col = {name: i for i, name in enumerate(cols)}
