@@ -87,6 +87,10 @@ class MainWindow(QMainWindow):
             self.profiles = ProfilesPage(state)
             self.pages.update({"home": self.home, "applications": self.applications, "maker": self.maker_page,
                                "profiles": self.profiles})
+            # The search Applications was left with (kept on this computer), without opening Applications for it.
+            self.search.blockSignals(True)
+            self.search.setText(self.applications.search_text)
+            self.search.blockSignals(False)
         if s.has_upwork:
             self.pages["upwork"] = UpworkDashboardPage(state)
             self.pages["upwork_jobs"] = UpworkJobsPage(state)

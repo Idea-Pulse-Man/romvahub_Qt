@@ -413,6 +413,19 @@ class Config:
     def last_profile(self, value: str) -> None:
         _set("last_profile", value)
 
+    # A list as it was left on this computer (Applications, Upwork Jobs), per account: its tab, search, filters,
+    # sort, page and scroll. Like the website, which keeps them per browser (never on the server).
+    def kept(self, name: str, account: str) -> dict:
+        raw = _get(f"kept/{name}/{_key(account)}", "")
+        try:
+            value = json.loads(raw) if isinstance(raw, str) and raw else {}
+        except ValueError:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+    def set_kept(self, name: str, account: str, value: dict) -> None:
+        _set(f"kept/{name}/{_key(account)}", json.dumps(value))
+
 
 def _key(server: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in server.lower())

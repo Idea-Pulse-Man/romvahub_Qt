@@ -95,6 +95,14 @@ class AppState(QObject):
         self.profile_changed.emit(profile_id)
 
     @property
+    def account_key(self) -> str:
+        """Who is signed in on this computer, for what is kept per account (the lists as they were left)."""
+        if self.session.mode == "token":
+            return "token"
+        user = self.session.user or {}
+        return str(user.get("id") or user.get("email") or "account")
+
+    @property
     def profile_name(self) -> str:
         if not self.profile_id:
             return "All Profiles"
