@@ -29,7 +29,7 @@ from ..state import AppState
 from .admin import _boxed, _dialog, _item, _message, _Page, _table, _when
 from .widgets import Card, Segmented, button, label, page_header, stat_card
 
-STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("skipped", "Skipped")]
+STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("reply", "Reply"), ("skipped", "Skipped")]
 STATUS_NAME = dict(STATUSES)
 PAGE_SIZE = 25
 
