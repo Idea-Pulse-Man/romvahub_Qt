@@ -24,11 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from .. import tasks, theme
+from ..config import config
 from ..state import AppState
 from .admin import _boxed, _dialog, _item, _message, _Page, _table, _when
 from .widgets import Card, Segmented, button, label, page_header, stat_card
 
-STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("skipped", "Skipped")]
+STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("reply", "Reply"), ("skipped", "Skipped")]
 STATUS_NAME = dict(STATUSES)
 PAGE_SIZE = 25
 
@@ -201,8 +202,9 @@ def short_country(country: str) -> str:
 IMPORTANT_BG = QColor(245, 158, 11, 60)
 
 
-def _users_combo(state: AppState, on_change) -> QComboBox:
-    """The Upwork Admin's "All users / one user" picker (filled from the server)."""
+def _users_combo(state: AppState, on_change, chosen: str = "", on_filled=None) -> QComboBox:
+    """The Upwork Admin's "All users / one user" picker (filled from the server). `chosen`: the user to show once
+    it is filled (a kept choice), then `on_filled()`."""
     combo = QComboBox()
     combo.addItem("All users", "")
     combo.currentIndexChanged.connect(lambda _i: on_change())
@@ -211,7 +213,11 @@ def _users_combo(state: AppState, on_change) -> QComboBox:
         combo.blockSignals(True)
         for u in rows or []:
             combo.addItem(u.get("name") or u.get("email", ""), u.get("id"))
+        if chosen:
+            combo.setCurrentIndex(max(0, combo.findData(chosen)))
         combo.blockSignals(False)
+        if on_filled:
+            on_filled()
 
     tasks.run(lambda: state.api.request("GET", "/api/upwork/users"), fill, lambda _e: None, owner=combo)
     return combo
@@ -607,7 +613,11 @@ class UpworkJobsPage(_Page):
         self.sort_dir: tuple[str, str] | None = None
         for combo in (self.status, self.pay, self.verified, self.sort):
             bar.addWidget(combo)
-        self.user = _users_combo(state, self._first_page) if self.admin else None
+        # As it was left on this computer (per account): Jobs / Trash, search, filters, sort, page, scroll, User box.
+        kept = config.kept("upwork_jobs", state.account_key)
+        # The admin's kept user, used until the User box is filled from the server.
+        self._pending_user = str(kept.get("user") or "") if self.admin else ""
+        self.user = _users_combo(state, self._first_page, self._pending_user, self._users_filled) if self.admin else None
         if self.user:
             bar.addWidget(self.user)
         self.lay.addLayout(bar)
@@ -672,6 +682,61 @@ class UpworkJobsPage(_Page):
         self.lay.addLayout(actions)
         self._selection()
 
+        self._scroll_back = 0
+        self._restore_kept(kept)
+        # The scroll is kept a moment after it stops.
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(300)
+        self._scroll_timer.timeout.connect(self._keep)
+        self.table.verticalScrollBar().valueChanged.connect(lambda _v: self._scroll_timer.start())
+
+    # -------------------------------------------------------------- kept
+    def _restore_kept(self, kept: dict) -> None:
+        if kept.get("view") == "trash":
+            self.trash = True
+            self.view.set_current("trash")
+        self.search.blockSignals(True)
+        self.search.setText(str(kept.get("search") or ""))
+        self.search.blockSignals(False)
+        for name, combo in (("status", self.status), ("pay", self.pay), ("verified", self.verified),
+                            ("sort", self.sort)):
+            i = combo.findData(kept.get(name))
+            if i >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(i)
+                combo.blockSignals(False)
+        way = kept.get("dir")
+        if isinstance(way, list) and len(way) == 2 and way[0] == self.sort.currentData() and way[1] in ("asc", "desc"):
+            self.sort_dir = (way[0], way[1])
+        page = kept.get("page")
+        if isinstance(page, int) and page >= 1:
+            self.page = page
+        scroll = kept.get("scroll")
+        self._scroll_back = scroll if isinstance(scroll, int) and scroll > 0 else 0
+
+    def _keep(self) -> None:
+        config.set_kept("upwork_jobs", self.state.account_key, {
+            "view": "trash" if self.trash else "jobs", "search": self.search.text(),
+            "status": self.status.currentData(), "pay": self.pay.currentData(),
+            "verified": self.verified.currentData(), "sort": self.sort.currentData(),
+            "dir": list(self.sort_dir) if self.sort_dir else None, "user": self._user_id(), "page": self.page,
+            "scroll": self._scroll_back or self.table.verticalScrollBar().value(),
+        })
+
+    def _user_id(self) -> str:
+        """The admin's User box: whose jobs ("" everyone's); the kept one until the box is filled."""
+        if not self.user:
+            return ""
+        return self.user.currentData() or self._pending_user
+
+    def _users_filled(self) -> None:
+        missing = self._pending_user and not self.user.currentData()
+        self._pending_user = ""
+        if missing and self._loaded_once:
+            # The kept user is not on the list any more: everyone's jobs.
+            self._first_page()
+
     def _combo(self, options: list[tuple[str, str]]) -> QComboBox:
         combo = QComboBox()
         for value, text in options:
@@ -686,10 +751,10 @@ class UpworkJobsPage(_Page):
     # -------------------------------------------------------------- live
     def _at_top(self) -> bool:
         """Page 1 of Jobs, newest first, with no search or filter: where a new job shows up by itself."""
-        filters = [self.status, self.pay, self.verified] + ([self.user] if self.user else [])
+        filters = [self.status, self.pay, self.verified]
         return (self.page == 1 and not self.trash and not self.search.text().strip()
                 and self.sort.currentData() == "newest" and self._sort_way() == "desc"
-                and not any(c.currentData() for c in filters))
+                and not any(c.currentData() for c in filters) and not self._user_id())
 
     def _live(self, events: list) -> None:
         if not self._loaded_once:
@@ -715,6 +780,7 @@ class UpworkJobsPage(_Page):
             combo.blockSignals(True)
             combo.setCurrentIndex(0)
             combo.blockSignals(False)
+        self._pending_user = ""
         self.search.blockSignals(True)
         self.search.clear()
         self.search.blockSignals(False)
@@ -811,12 +877,14 @@ class UpworkJobsPage(_Page):
             params["dir"] = self.sort_dir[1]
         if self.search.text().strip():
             params["q"] = self.search.text().strip()
-        for key, combo in (("status", self.status), ("payType", self.pay), ("verified", self.verified),
-                           ("userId", self.user)):
-            if combo is not None and combo.currentData():
+        for key, combo in (("status", self.status), ("payType", self.pay), ("verified", self.verified)):
+            if combo.currentData():
                 params[key] = combo.currentData()
+        if self._user_id():
+            params["userId"] = self._user_id()
         if self.trash:
             params["trash"] = "true"
+        self._keep()
         tasks.run(lambda: self.state.api.request("GET", "/api/upwork/jobs", params=params), self._show, self.failed,
                   owner=self)
 
@@ -827,6 +895,12 @@ class UpworkJobsPage(_Page):
         self.jobs = list(data.get("items") or [])
         self._important = {j.get("id") for j in self.jobs if j.get("importantAt")}
         self.total = int(data.get("total") or 0)
+        last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
+        if self.page > last:
+            # Fewer pages than when it was left: the last one.
+            self.page = last
+            self.reload()
+            return
         self.trash_days = int(data.get("trashDays") or 5)
         trash_count = int(data.get("trashCount") or 0)
         self.view.buttons["trash"].setText(f"Trash ({trash_count})" if trash_count else "Trash")
@@ -912,6 +986,10 @@ class UpworkJobsPage(_Page):
             self.new_btn.hide()
         self._paint_fresh()
         self._selection()
+        if self._scroll_back:
+            # Opened again: the list scrolled where it was.
+            top, self._scroll_back = self._scroll_back, 0
+            QTimer.singleShot(0, lambda: self.table.verticalScrollBar().setValue(top))
 
     def _fade_row(self, r: int) -> None:
         """A read job, like Vollna's: the whole line greyed out (the status box stays as it is)."""

@@ -57,6 +57,7 @@ class ApplicationsPage(QWidget):
         self._load_seq = 0
         self._search_text = ""
         self._col: dict[str, int] = {}
+        self._restore_kept()
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 14)
@@ -128,6 +129,12 @@ class ApplicationsPage(QWidget):
         hh.setSectionsClickable(True)
         hh.sectionClicked.connect(self._sort_clicked)
         self.table.verticalHeader().setDefaultSectionSize(64)
+        # The scroll is kept a moment after it stops.
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(300)
+        self._scroll_timer.timeout.connect(self._keep)
+        self.table.verticalScrollBar().valueChanged.connect(lambda _v: self._scroll_timer.start())
         self.select_all = QCheckBox(hh)
         self.select_all.setToolTip("Select every Ready job on this page")
         self.select_all.toggled.connect(self._toggle_all)
@@ -173,7 +180,7 @@ class ApplicationsPage(QWidget):
         lay.addWidget(self.toast)
         self._style_icons()
 
-        state.profile_changed.connect(lambda _p: self.reload(reset_page=True))
+        state.profile_changed.connect(self._profile_changed)
         state.data_changed.connect(self.reload)
         maker.job_changed.connect(lambda _j: self._refresh_doc_cells())
         maker.state_changed.connect(lambda _r: self._refresh_doc_cells())
@@ -184,11 +191,53 @@ class ApplicationsPage(QWidget):
         self._poll.timeout.connect(self._check_version)
         self._poll.start()
 
+    # ------------------------------------------------------------------ kept
+    def _restore_kept(self) -> None:
+        """The list as it was left on this computer (per account): tab, search, sort, page and scroll."""
+        kept = config.kept("applications", self.state.account_key)
+        if kept.get("tab") in {key for key, _t, _q in TABS}:
+            self.tab = kept["tab"]
+            self._auto_tab = False  # a kept tab is used as it is: no Ready → Draft choice
+        if kept.get("sort") in SORT_KEYS.values():
+            self.sort_key = kept["sort"]
+            self.sort_dir = kept.get("dir") if kept.get("dir") in ("asc", "desc") else None
+        page = kept.get("page")
+        if isinstance(page, int) and page >= 1:
+            self.page = page
+        self._search_text = str(kept.get("search") or "").strip()
+        scroll = kept.get("scroll")
+        self._scroll_back = scroll if isinstance(scroll, int) and scroll > 0 else 0
+        # The kept page is that Profile's: until the app has picked its Profile, nothing is kept or cut short.
+        self._kept_profile = kept.get("profile") if isinstance(kept.get("profile"), str) else None
+        self._profile_known = False
+
+    @property
+    def search_text(self) -> str:
+        """The kept search, for the top bar's box when the app opens."""
+        return self._search_text
+
+    def _keep(self) -> None:
+        if not self._profile_known:
+            return
+        config.set_kept("applications", self.state.account_key, {
+            "tab": self.tab, "page": self.page, "sort": self.sort_key, "dir": self.sort_dir,
+            "search": self._search_text, "profile": self.state.profile_id,
+            "scroll": self._scroll_back or self.table.verticalScrollBar().value(),
+        })
+
+    def _profile_changed(self, profile: str) -> None:
+        # The app's first Profile (the one it opened on): the kept page stays when it is the kept page's Profile.
+        # Another Profile picked: from page 1.
+        first = not self._profile_known
+        self._profile_known = True
+        self.reload(reset_page=not (first and profile == self._kept_profile))
+
     # ------------------------------------------------------------------ loading
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         if config.page_size != getattr(self, "_shown_page_size", None):
-            self.reload(reset_page=True)
+            # The first time: as kept. Later, a new page size from Settings: from page 1.
+            self.reload(reset_page=hasattr(self, "_shown_page_size"))
 
     def set_tab(self, tab: str) -> None:
         self._pick_tab(tab)
@@ -256,6 +305,7 @@ class ApplicationsPage(QWidget):
 
         tasks.run(fetch, lambda result: self._loaded(seq, *result), self._failed, owner=self)
         self._load_counts(profile)
+        self._keep()
 
     def _load_counts(self, profile: str | None) -> None:
         api = self.state.api
@@ -296,8 +346,21 @@ class ApplicationsPage(QWidget):
         self.rows = list((data or {}).get("items", []))
         self.total = int((data or {}).get("total", len(self.rows)))
         self.total_pages = max(1, int((data or {}).get("totalPages", 1)))
-        self.page = min(self.page, self.total_pages)
+        if not self._profile_known:
+            # Read before the app picked its Profile (All Profiles for a moment): the kept page is left alone.
+            self._render()
+            return
+        if self.page > self.total_pages:
+            # Fewer pages than when it was left: the last one.
+            self.page = self.total_pages
+            self.reload()
+            return
         self._render()
+        self._keep()
+        if self._scroll_back:
+            # Opened again: the table scrolled where it was.
+            top, self._scroll_back = self._scroll_back, 0
+            QTimer.singleShot(0, lambda: self.table.verticalScrollBar().setValue(top))
 
     def _failed(self, error: Exception) -> None:
         self.state.report_error(error)
