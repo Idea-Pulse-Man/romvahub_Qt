@@ -1,7 +1,7 @@
 """The Upwork area: Upwork Dashboard and Upwork Jobs (the jobs the betaU extension saves), and the waiting page.
 
 An Upwork User sees the jobs they saved; the Upwork Admin sees everyone's and can pick one user. Deleting a job
-moves it to the Trash: it can be put back, and the server removes it for good 5 days later.
+moves it to the Trash: it can be put back, and the server removes it for good 10 days later.
 
 Live, like Vollna: when betaU saves a job the server says so at once (`LiveJobs`), and the new job appears at the
 top of Jobs without a reload, highlighted for a few seconds. Elsewhere in the list (another page, a search, a
@@ -590,8 +590,8 @@ class UpworkJobsPage(_Page):
         self.page = 1
         self.total = 0
         self.trash = False
-        self.trash_days = 5
-        # Jobs | Trash: deleted jobs wait in the Trash for 5 days, then the server removes them for good.
+        self.trash_days = 10
+        # Jobs | Trash: deleted jobs wait in the Trash for 10 days, then the server removes them for good.
         self.view = Segmented([("jobs", "Jobs"), ("trash", "Trash")], "jobs")
         self.view.changed.connect(self._set_view)
         self.head.insertWidget(1, self.view, 0, Qt.AlignTop)
@@ -683,7 +683,7 @@ class UpworkJobsPage(_Page):
         # Important: the line shows amber (each user marks their own copy); once more takes the mark off.
         self.important_btn = button("Mark important", "", self._toggle_important)
         self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
-        self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
+        self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 10 days")
         for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.important_btn, self.restore_btn,
                     self.delete_btn):
             actions.addWidget(btn)
@@ -958,7 +958,7 @@ class UpworkJobsPage(_Page):
             self.page = last
             self.reload()
             return
-        self.trash_days = int(data.get("trashDays") or 5)
+        self.trash_days = int(data.get("trashDays") or 10)
         trash_count = int(data.get("trashCount") or 0)
         self.view.buttons["trash"].setText(f"Trash ({trash_count})" if trash_count else "Trash")
         t = self.table
