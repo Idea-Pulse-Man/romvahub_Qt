@@ -1,7 +1,7 @@
 """The Upwork area: Upwork Dashboard and Upwork Jobs (the jobs the betaU extension saves), and the waiting page.
 
 An Upwork User sees the jobs they saved; the Upwork Admin sees everyone's and can pick one user. Deleting a job
-moves it to the Trash: it can be put back, and the server removes it for good 5 days later.
+moves it to the Trash: it can be put back, and the server removes it for good 10 days later.
 
 Live, like Vollna: when betaU saves a job the server says so at once (`LiveJobs`), and the new job appears at the
 top of Jobs without a reload, highlighted for a few seconds. Elsewhere in the list (another page, a search, a
@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 import webbrowser
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimeZone, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimeZone, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialogButtonBox, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -32,6 +33,13 @@ from .widgets import Card, Segmented, button, label, page_header, stat_card
 STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("reply", "Reply"), ("skipped", "Skipped")]
 STATUS_NAME = dict(STATUSES)
 PAGE_SIZE = 25
+# A page read ahead is shown by Next / Previous for this long; older, it is read again.
+AHEAD_S = 30
+
+
+def _query_key(params: dict) -> tuple:
+    """A list query as something to compare: the same filters, sort and page."""
+    return tuple(sorted((k, str(v)) for k, v in params.items()))
 
 
 def _tz() -> str:
@@ -582,8 +590,8 @@ class UpworkJobsPage(_Page):
         self.page = 1
         self.total = 0
         self.trash = False
-        self.trash_days = 5
-        # Jobs | Trash: deleted jobs wait in the Trash for 5 days, then the server removes them for good.
+        self.trash_days = 10
+        # Jobs | Trash: deleted jobs wait in the Trash for 10 days, then the server removes them for good.
         self.view = Segmented([("jobs", "Jobs"), ("trash", "Trash")], "jobs")
         self.view.changed.connect(self._set_view)
         self.head.insertWidget(1, self.view, 0, Qt.AlignTop)
@@ -628,9 +636,12 @@ class UpworkJobsPage(_Page):
         # The jobs marked important on this page: their line is amber.
         self._important: set[str] = set()
         self._waiting: list[str] = []
+        # It floats over the table's top (placed with the table, below): shown or gone, nothing moves.
         self.new_btn = button("", "Primary", self._show_waiting, "Go to the top of Jobs and show the new jobs")
         self.new_btn.hide()
-        self.lay.addWidget(self.new_btn, 0, Qt.AlignHCenter)
+        # The next page, read once this one is on screen: (query, data, when). Next shows it at once.
+        self._ahead: tuple[tuple, dict, float] | None = None
+        self._use_ahead = False
         live = live_jobs(state)
         live.events.connect(self._live)
         live.reopened.connect(lambda: self._loaded_once and self.reload())
@@ -656,7 +667,11 @@ class UpworkJobsPage(_Page):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         self.table.itemSelectionChanged.connect(self._selection)
-        self.lay.addWidget(_boxed(self.table), 1)
+        self.table_box = _boxed(self.table)
+        self.lay.addWidget(self.table_box, 1)
+        self.new_btn.setParent(self.table_box)
+        self.new_btn.hide()
+        self.table_box.installEventFilter(self)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -668,7 +683,7 @@ class UpworkJobsPage(_Page):
         # Important: the line shows amber (each user marks their own copy); once more takes the mark off.
         self.important_btn = button("Mark important", "", self._toggle_important)
         self.restore_btn = button("Put back", "", self._restore, "Out of the Trash, back into Jobs")
-        self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 5 days")
+        self.delete_btn = button("Delete", "", self._delete, "To the Trash: removed for good after 10 days")
         for btn in (self.open_btn, self.details_btn, self.copy_btn, self.read_btn, self.important_btn, self.restore_btn,
                     self.delete_btn):
             actions.addWidget(btn)
@@ -756,15 +771,30 @@ class UpworkJobsPage(_Page):
                 and self.sort.currentData() == "newest" and self._sort_way() == "desc"
                 and not any(c.currentData() for c in filters) and not self._user_id())
 
+    def _place_new_btn(self) -> None:
+        """The "new jobs" button: centred over the table, just under its header."""
+        b = self.new_btn
+        b.adjustSize()
+        b.move(max(0, (self.table_box.width() - b.width()) // 2), self.table.horizontalHeader().height() + 10)
+        b.raise_()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, "table_box", None) and event.type() == QEvent.Resize:
+            self._place_new_btn()
+        return super().eventFilter(obj, event)
+
     def _live(self, events: list) -> None:
         if not self._loaded_once:
             return
+        # Any change: the page read ahead may be out of date.
+        self._ahead = None
         fresh = [str(e.get("id")) for e in events if e.get("kind") == "new" and e.get("id")]
         if fresh and not self._at_top():
             self._waiting = list(dict.fromkeys(self._waiting + fresh))
             n = len(self._waiting)
             self.new_btn.setText(f"↑  {n} new job{'s' if n != 1 else ''} · Show")
             self.new_btn.show()
+            self._place_new_btn()
             if len(fresh) == len(events):
                 return  # The list is left alone.
         else:
@@ -867,12 +897,41 @@ class UpworkJobsPage(_Page):
     def _go_page(self, page: int) -> None:
         last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = min(max(1, page), last)
+        self._use_ahead = True
         self.reload()
 
     def reload(self) -> None:
         self.set_error("")
         self._paint_headers()
-        params = {"page": self.page, "pageSize": PAGE_SIZE, "sort": self.sort.currentData(), "tz": _tz()}
+        params = self._params(self.page)
+        self._keep()
+        # Next / Previous to the page read ahead (half a minute old at most): shown at once, no wait.
+        ahead, self._ahead = self._ahead, None
+        use, self._use_ahead = self._use_ahead, False
+        if use and ahead and ahead[0] == _query_key(params) and time.monotonic() - ahead[2] < AHEAD_S:
+            self._show(ahead[1])
+            return
+        tasks.run(lambda: self.state.api.request("GET", "/api/upwork/jobs", params=params), self._show, self.failed,
+                  owner=self)
+
+    def _read_ahead(self) -> None:
+        """The next page, read quietly once this one is on screen."""
+        last = max(1, (self.total + PAGE_SIZE - 1) // PAGE_SIZE)
+        if self.page >= last:
+            return
+        params = self._params(self.page + 1)
+        key = _query_key(params)
+
+        def keep(data: dict) -> None:
+            # Still the next page of what is on screen (not another search, filter or page by now).
+            if _query_key(self._params(self.page + 1)) == key:
+                self._ahead = (key, data, time.monotonic())
+
+        tasks.run(lambda: self.state.api.request("GET", "/api/upwork/jobs", params=params), keep, lambda _e: None,
+                  owner=self)
+
+    def _params(self, page: int) -> dict:
+        params = {"page": page, "pageSize": PAGE_SIZE, "sort": self.sort.currentData(), "tz": _tz()}
         if self.sort_dir and self.sort_dir[0] == params["sort"]:
             params["dir"] = self.sort_dir[1]
         if self.search.text().strip():
@@ -884,9 +943,7 @@ class UpworkJobsPage(_Page):
             params["userId"] = self._user_id()
         if self.trash:
             params["trash"] = "true"
-        self._keep()
-        tasks.run(lambda: self.state.api.request("GET", "/api/upwork/jobs", params=params), self._show, self.failed,
-                  owner=self)
+        return params
 
     def _show(self, data: dict) -> None:
         self.state.mark_online()
@@ -901,7 +958,7 @@ class UpworkJobsPage(_Page):
             self.page = last
             self.reload()
             return
-        self.trash_days = int(data.get("trashDays") or 5)
+        self.trash_days = int(data.get("trashDays") or 10)
         trash_count = int(data.get("trashCount") or 0)
         self.view.buttons["trash"].setText(f"Trash ({trash_count})" if trash_count else "Trash")
         t = self.table
@@ -990,6 +1047,7 @@ class UpworkJobsPage(_Page):
             # Opened again: the list scrolled where it was.
             top, self._scroll_back = self._scroll_back, 0
             QTimer.singleShot(0, lambda: self.table.verticalScrollBar().setValue(top))
+        self._read_ahead()
 
     def _fade_row(self, r: int) -> None:
         """A read job, like Vollna's: the whole line greyed out (the status box stays as it is)."""

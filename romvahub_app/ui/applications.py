@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -31,6 +33,8 @@ MINIMUM = {"Company": 120, "Profile": 90, "Role": 140, "Location": 100}
 SORT_KEYS = {"No.": "number", "Company": "company", "Profile": "candidate", "Role": "role", "Location": "location",
              "Found": "bidDate", "Status": "status", "Resume": "resume", "Cover letter": "coverLetter"}
 SORT_START = {"bidDate": "desc", "resume": "desc", "coverLetter": "desc"}
+# A page read ahead is shown by Next / a page number for this long; older, it is read again.
+AHEAD_S = 30
 
 
 class ApplicationsPage(QWidget):
@@ -55,6 +59,8 @@ class ApplicationsPage(QWidget):
         self._version = ""
         self._undo = None
         self._load_seq = 0
+        # The next page, read once this one is on screen: (query, data, when).
+        self._ahead: tuple[tuple, dict, float] | None = None
         self._search_text = ""
         self._col: dict[str, int] = {}
         self._restore_kept()
@@ -261,40 +267,51 @@ class ApplicationsPage(QWidget):
     def _go(self, page: int) -> None:
         if 1 <= page <= self.total_pages and page != self.page:
             self.page = page
-            self.reload()
+            self.reload(paging=True)
 
     def _query(self) -> dict:
         return next(q for key, _t, q in TABS if key == self.tab)
 
-    def reload(self, reset_page: bool = False) -> None:
+    def _params(self, page: int) -> dict:
+        """One page of the table as the server is asked for it (the tab, search, sort and Profile)."""
+        query = self._query()
+        params = {"page": page, "pageSize": config.page_size, "sort": self.sort_key}
+        if self.sort_dir:
+            params["dir"] = self.sort_dir
+        if query.get("statuses"):
+            params["statuses"] = ",".join(query["statuses"])
+        for key in ("hasResume", "needsRemake"):
+            if query.get(key):
+                params[key] = query[key]
+        if self._search_text:
+            params["search"] = self._search_text
+        profile = self.state.request_profile
+        if profile and self.state.api.session.mode == "account":
+            params["profileId"] = profile
+        return params
+
+    def _ahead_key(self, params: dict) -> tuple:
+        return (self.state.request_profile, tuple(sorted((k, str(v)) for k, v in params.items())))
+
+    def reload(self, reset_page: bool = False, paging: bool = False) -> None:
+        """The table read again; `paging` (Next, Previous, a page number): only the rows, not the tabs' counts."""
         if reset_page:
             self.page = 1
         if not self.state.profiles and self.state.session.mode == "token":
             return
         self._load_seq += 1
         seq = self._load_seq
-        size = config.page_size
-        self._shown_page_size = size
+        self._shown_page_size = config.page_size
         profile = self.state.request_profile
-        query = self._query()
-        search = self._search_text
-        page = self.page
+        params = self._params(self.page)
         api = self.state.api
-        sort_key, sort_dir = self.sort_key, self.sort_dir
+        # The page read ahead (half a minute old at most): shown at once, no wait.
+        ahead, self._ahead = self._ahead, None
+        if paging and ahead and ahead[0] == self._ahead_key(params) and time.monotonic() - ahead[2] < AHEAD_S:
+            self._loaded(seq, ahead[1], self._version)
+            return
 
         def fetch():
-            params = {"page": page, "pageSize": size, "sort": sort_key}
-            if sort_dir:
-                params["dir"] = sort_dir
-            if query.get("statuses"):
-                params["statuses"] = ",".join(query["statuses"])
-            for key in ("hasResume", "needsRemake"):
-                if query.get(key):
-                    params[key] = query[key]
-            if search:
-                params["search"] = search
-            if profile and api.session.mode == "account":
-                params["profileId"] = profile
             data = api.request("GET", "/api/bids", params=params, profile_id=profile)
             version = ""
             try:
@@ -304,29 +321,51 @@ class ApplicationsPage(QWidget):
             return data, version
 
         tasks.run(fetch, lambda result: self._loaded(seq, *result), self._failed, owner=self)
-        self._load_counts(profile)
+        if not paging:
+            # The counts do not change from page to page.
+            self._load_counts(profile)
         self._keep()
+
+    def _read_ahead(self) -> None:
+        """The next page, read quietly once this one is on screen, so Next shows it at once."""
+        if self.page >= self.total_pages:
+            return
+        profile = self.state.request_profile
+        params = self._params(self.page + 1)
+        key = self._ahead_key(params)
+        api = self.state.api
+
+        def keep(data: dict) -> None:
+            # Still the next page of what is on screen (not another tab, search, Profile or page by now).
+            if self._ahead_key(self._params(self.page + 1)) == key:
+                self._ahead = (key, data, time.monotonic())
+
+        tasks.run(lambda: api.request("GET", "/api/bids", params=params, profile_id=profile), keep, lambda _e: None,
+                  owner=self)
 
     def _load_counts(self, profile: str | None) -> None:
         api = self.state.api
 
+        def one(q: dict) -> int | None:
+            params = {"page": 1, "pageSize": 1}
+            if q.get("statuses"):
+                params["statuses"] = ",".join(q["statuses"])
+            for name in ("hasResume", "needsRemake"):
+                if q.get(name):
+                    params[name] = q[name]
+            if profile and api.session.mode == "account":
+                params["profileId"] = profile
+            try:
+                data = api.request("GET", "/api/bids", params=params, profile_id=profile)
+            except Exception:  # noqa: BLE001 - an older server without a filter: no count
+                return None
+            return int((data or {}).get("total", 0))
+
         def fetch():
-            counts = {}
-            for key, _t, q in TABS:
-                params = {"page": 1, "pageSize": 1}
-                if q.get("statuses"):
-                    params["statuses"] = ",".join(q["statuses"])
-                for name in ("hasResume", "needsRemake"):
-                    if q.get(name):
-                        params[name] = q[name]
-                if profile and api.session.mode == "account":
-                    params["profileId"] = profile
-                try:
-                    data = api.request("GET", "/api/bids", params=params, profile_id=profile)
-                except Exception:  # noqa: BLE001 - an older server without a filter: no count
-                    continue
-                counts[key] = int((data or {}).get("total", 0))
-            return counts
+            # Every tab's count asked at once, not one after another.
+            with ThreadPoolExecutor(max_workers=len(TABS)) as pool:
+                totals = list(pool.map(lambda tab: one(tab[2]), TABS))
+            return {key: n for (key, _t, _q), n in zip(TABS, totals) if n is not None}
 
         tasks.run(fetch, self._counts_loaded, lambda _e: None, owner=self)
 
@@ -361,6 +400,7 @@ class ApplicationsPage(QWidget):
             # Opened again: the table scrolled where it was.
             top, self._scroll_back = self._scroll_back, 0
             QTimer.singleShot(0, lambda: self.table.verticalScrollBar().setValue(top))
+        self._read_ahead()
 
     def _failed(self, error: Exception) -> None:
         self.state.report_error(error)
