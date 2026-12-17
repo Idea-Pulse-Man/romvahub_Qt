@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QScrollArea, QTableWidget,
+    QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QScrollArea, QSpinBox, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -105,6 +105,10 @@ class SettingsPage(QWidget):
         row.addWidget(self.sizes)
         apps.body.addLayout(row)
         lay.addWidget(apps)
+
+        # The account's own clean-up days, kept on the server (Preferences on the website too).
+        if state.session.mode == "account" and state.session.has_remote:
+            lay.addWidget(self._cleanup_card())
 
         # Appearance.
         look = Card("Appearance")
@@ -235,6 +239,93 @@ class SettingsPage(QWidget):
         if browser.is_running() and QMessageBox.question(
                 self, "Proxy", "Restart the app's Chrome now, so the proxy takes effect?") == QMessageBox.Yes:
             browser.restart()
+
+    # ------------------------------------------------------------------ clean-up days
+    def _cleanup_card(self) -> Card:
+        """When a Draft becomes Expired and how long the server keeps Word/PDF files, for this account's applications.
+        Kept on the server (`/api/settings`), the same numbers as Preferences on the website."""
+        card = Card("Applications clean-up")
+        card.body.addWidget(label("Your own numbers, for the applications you own. The server checks them each "
+                                  "morning. Defaults: Expired after 5 days, files deleted after 5 days, Applied files "
+                                  "kept for 20 days. Deleted files are made again whenever the application is opened.",
+                                  "Muted", wrap=True))
+        self._server_settings: dict | None = None
+
+        def days_box(maximum: int) -> QSpinBox:
+            box = QSpinBox()
+            box.setRange(1, maximum)
+            box.setSuffix(" days")
+            box.setMinimumWidth(110)
+            return box
+
+        self.expire_days, self.files_days, self.applied_days = days_box(90), days_box(90), days_box(365)
+        self.expire_never = QCheckBox("Never")
+        self.expire_never.toggled.connect(lambda on: self.expire_days.setEnabled(not on))
+        rows = (
+            ("Draft becomes Expired after", self.expire_days, "after the job was posted", self.expire_never),
+            ("Files are deleted after", self.files_days, "Word/PDF files of Skip, Failed, Expired and Other, "
+                                                         "after they were made", None),
+            ("Applied files are kept for", self.applied_days, "after the application was sent", None),
+        )
+        for title, box, hint, extra in rows:
+            row = QHBoxLayout()
+            name = label(title, "")
+            name.setMinimumWidth(200)
+            row.addWidget(name)
+            row.addWidget(box)
+            row.addWidget(label(hint, "Muted", wrap=True), 1)
+            if extra is not None:
+                row.addWidget(extra)
+            card.body.addLayout(row)
+        self.cleanup_error = label("", "Error", wrap=True)
+        self.cleanup_error.hide()
+        card.body.addWidget(self.cleanup_error)
+        save_row = QHBoxLayout()
+        save_row.addStretch(1)
+        self.cleanup_save = button("Save clean-up days", "", self._save_cleanup)
+        self.cleanup_save.setEnabled(False)  # until the stored numbers are read
+        save_row.addWidget(self.cleanup_save)
+        card.body.addLayout(save_row)
+        tasks.run(lambda: self.state.api.request("GET", "/api/settings"), self._show_cleanup,
+                  lambda error: self._cleanup_failed(error, "Could not read the clean-up days"), owner=self)
+        return card
+
+    def _show_cleanup(self, settings: dict) -> None:
+        self._server_settings = settings
+        expire = settings.get("draftExpireDays")
+        self.expire_never.setChecked(expire is None)
+        self.expire_days.setValue(int(expire or 5))
+        self.files_days.setValue(int(settings.get("filesKeepDays") or 5))
+        self.applied_days.setValue(int(settings.get("appliedFilesKeepDays") or 20))
+        self.cleanup_save.setEnabled(True)
+
+    def _save_cleanup(self) -> None:
+        if self._server_settings is None:
+            return
+        # The whole settings object goes back, so the goal and the website's theme stay as they are.
+        body = {
+            "dailyBidGoal": self._server_settings.get("dailyBidGoal", 100),
+            "theme": self._server_settings.get("theme", "dark"),
+            "draftExpireDays": None if self.expire_never.isChecked() else self.expire_days.value(),
+            "filesKeepDays": self.files_days.value(),
+            "appliedFilesKeepDays": self.applied_days.value(),
+        }
+        self.cleanup_save.setEnabled(False)
+
+        def done(saved: dict) -> None:
+            self.cleanup_error.hide()
+            self._show_cleanup(saved)
+            self._saved()
+
+        def failed(error: Exception) -> None:
+            self.cleanup_save.setEnabled(True)
+            self._cleanup_failed(error, "Could not save the clean-up days")
+
+        tasks.run(lambda: self.state.api.request("PUT", "/api/settings", json_body=body), done, failed, owner=self)
+
+    def _cleanup_failed(self, error: Exception, what: str) -> None:
+        self.cleanup_error.setText(f"{what}: {getattr(error, 'message', str(error))}")
+        self.cleanup_error.show()
 
     # ------------------------------------------------------------------ actions
     def _saved(self, _=None) -> None:

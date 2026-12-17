@@ -107,12 +107,13 @@ def range_dialog(parent: QWidget, state: AppState, title: str, ok_text: str, int
 
 def make_files(parent: QWidget, state: AppState) -> None:
     """"Make files": the Word and PDF copies of the applications in a date range and statuses, made on the
-    server from their JSON. Copies of an application whose status keeps none are deleted after 3 days."""
+    server from their JSON. Copies of an application whose status keeps none are deleted after the owner's days
+    (Settings -> Applications clean-up; default 5)."""
     choice = range_dialog(
         parent, state, "Make files", "Make files",
         "Makes the Resume and cover letter files (Word and PDF) on the server for these applications, from their "
         "saved JSON. Files of Applied (after 20 days), Skip, Failed, Expired and Other applications are deleted "
-        "again after 3 days.",
+        "again after 5 days. Each user can change these days in Settings -> Applications clean-up.",
         ["Applied"])
     if not choice:
         return
