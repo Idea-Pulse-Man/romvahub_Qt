@@ -229,12 +229,20 @@ class UsersPage(_Page):
         # The Super Admin's switch on an admin: may they see, manage and use their users' API keys?
         self.keys_btn = button("Keys: off", "", self._toggle_keys,
                                "Can control users' API keys (off for every admin at first)")
+        # Upwork (2026-12-21): a restricted Upwork User sees only their own finds, and no live updates from others.
+        self.restrict_btn = button("Restrict: off", "", self._toggle_restrict,
+                                   "Sees only their own finds on shared jobs; no live updates from other users")
+        self.activity_btn = button("Activity…", "", self._activity,
+                                   "Each Upwork user's searches, finds and credits")
         for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn,
-                    self.keys_btn):
+                    self.keys_btn, self.restrict_btn, self.activity_btn):
             actions.addWidget(btn)
         # Only the Super Admin deletes accounts; an area admin suspends them instead.
         self.delete_btn.setVisible(state.session.is_super_admin)
         self.keys_btn.setVisible(state.session.is_super_admin)
+        upwork_admin = state.session.is_super_admin or state.session.is_upwork_admin
+        self.restrict_btn.setVisible(upwork_admin)
+        self.activity_btn.setVisible(upwork_admin)
         actions.addStretch(1)
         self.count = label("", "Muted")
         actions.addWidget(self.count)
@@ -315,13 +323,21 @@ class UsersPage(_Page):
             ("Can control users' API keys: on. Click to turn off." if on else
              "Can control users' API keys: off. Click to turn on.") if keys_admin else
             "Only for an admin: may they see, manage and use their users' API keys.")
+        upwork_user = bool(user) and level_of(user, "upwork") == "user" and not bool(user.get("superAdmin"))
+        restricted = bool(user) and bool(user.get("restricted"))
+        self.restrict_btn.setEnabled(upwork_user)
+        self.restrict_btn.setText("Restrict: on" if restricted and upwork_user else "Restrict: off")
+        self.restrict_btn.setToolTip(
+            ("Restricted: sees only their own finds, no live updates from others. Click to turn off." if restricted else
+             "Not restricted. Click to make them see only their own finds.") if upwork_user else
+            "Only for an Upwork User.")
 
     def _menu(self, pos) -> None:
         if not self._current():
             return
         menu = QMenu(self)
         for btn in (self.edit_btn, self.profiles_btn, self.history_btn, self.suspend_btn, self.delete_btn,
-                    self.keys_btn):
+                    self.keys_btn, self.restrict_btn, self.activity_btn):
             if not btn.isVisible():
                 continue
             action = menu.addAction(btn.text(), btn.click)
@@ -437,6 +453,17 @@ class UsersPage(_Page):
         uid = user["id"]
         self._run(lambda: self.state.api.request("PATCH", f"/api/admin/users/{uid}", json_body=body))
 
+    def _toggle_restrict(self) -> None:
+        user = self._current()
+        if not user or not self.restrict_btn.isEnabled():
+            return
+        body = {"restricted": not bool(user.get("restricted"))}
+        uid = user["id"]
+        self._run(lambda: self.state.api.request("PATCH", f"/api/admin/users/{uid}", json_body=body))
+
+    def _activity(self) -> None:
+        _ActivityDialog(self, self.state).exec()
+
     def _delete(self) -> None:
         user = self._current()
         if not user or not self.state.session.is_super_admin:
@@ -518,6 +545,91 @@ class UsersPage(_Page):
         lay.addWidget(close)
         dlg.resize(860, 480)
         dlg.exec()
+
+
+_SERVICE_NAMES = {"hunter": "Hunter", "tavily": "Tavily", "prospeo": "Prospeo", "icypeas": "Icypeas",
+                  "signalhire": "SignalHire", "chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude",
+                  "deepseek": "DeepSeek", "grok": "Grok"}
+
+
+class _ActivityDialog(QDialog):
+    """The Upwork Activity page (2026-12-21): each user's searches, what they found, and the credits used."""
+
+    PERIODS = [("Today", 1), ("Last 7 days", 7), ("Last 30 days", 30), ("Last 90 days", 90), ("All", 0)]
+
+    def __init__(self, parent: QWidget, state: AppState):
+        super().__init__(parent)
+        self.state = state
+        self.setWindowTitle("Upwork activity")
+        self.setMinimumWidth(900)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+        top = QHBoxLayout()
+        self.note = label("", "Muted", wrap=True)
+        top.addWidget(self.note, 1)
+        self.period = QComboBox()
+        for name, days in self.PERIODS:
+            self.period.addItem(name, days)
+        self.period.setCurrentIndex(2)
+        self.period.currentIndexChanged.connect(lambda _i: self.reload())
+        top.addWidget(self.period)
+        lay.addLayout(top)
+        self.table = _table(["User"])
+        self.table.setSortingEnabled(True)
+        lay.addWidget(_boxed(self.table), 1)
+        close = QDialogButtonBox(QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        lay.addWidget(close)
+        self.resize(1100, 560)
+        self.reload()
+
+    def reload(self) -> None:
+        days = self.period.currentData()
+        params = {"days": days} if days else None
+        tasks.run(lambda: self.state.api.request("GET", "/api/upwork/activity", params=params), self._show,
+                  lambda e: QMessageBox.warning(self, "Activity", _message(e)), owner=self)
+
+    def _show(self, report: dict) -> None:
+        services = list(report.get("services") or [])
+        users = list(report.get("users") or [])
+        since = report.get("since")
+        self.note.setText("Find people and Find contact info: searches · how many found something. A service shows its "
+                          "searches and the credits its keys used." + (f" Counted since {_when(since)}." if since else ""))
+        headers = ["User", "Restricted", "Find people", "LinkedIn", "Find contact", "Emails", "Phones"] + [
+            _SERVICE_NAMES.get(s, s) for s in services]
+        t = self.table
+        t.setSortingEnabled(False)
+        t.clear()
+        t.setColumnCount(len(headers))
+        t.setHorizontalHeaderLabels(headers)
+        t.setRowCount(len(users))
+
+        def num(value, text: str | None = None) -> QTableWidgetItem:
+            item = QTableWidgetItem()
+            item.setData(Qt.DisplayRole, text if text is not None else value)
+            item.setData(Qt.UserRole, value)
+            return item
+
+        def rate(found: int, total: int) -> str:
+            return f"{total}  ·  {round(found * 100 / total)}%" if total else "0"
+
+        for r, u in enumerate(users):
+            t.setItem(r, 0, _item(u.get("name") or u.get("email", "")))
+            t.setItem(r, 1, _item("Yes" if u.get("restricted") else ("—" if u.get("upwork") != "user" else "No"),
+                                  muted=not u.get("restricted")))
+            t.setItem(r, 2, _item(rate(u.get("peopleFound", 0), u.get("peopleSearches", 0))))
+            t.setItem(r, 3, num(u.get("linkedins", 0)))
+            t.setItem(r, 4, _item(rate(u.get("contactFound", 0), u.get("contactSearches", 0))))
+            t.setItem(r, 5, num(u.get("emails", 0)))
+            t.setItem(r, 6, num(u.get("phones", 0)))
+            for c, key in enumerate(services, start=7):
+                one = (u.get("services") or {}).get(key) or {}
+                credits = one.get("credits")
+                text = f"{one.get('searches', 0)}" + (f"  ·  {credits:g} credits" if credits else "")
+                t.setItem(r, c, _item(text))
+        t.setSortingEnabled(True)
+        t.resizeColumnsToContents()
 
 
 def _confirm_text(parent: QWidget, title: str, text: str) -> tuple[str, bool]:
