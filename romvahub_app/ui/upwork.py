@@ -974,8 +974,11 @@ class UpworkJobsPage(_Page):
             skills = ", ".join((j.get("skills") or [])[:5])
             # Important: a flag before the title, and the line amber (below, with _paint_fresh).
             flag = "⚑ " if j.get("importantAt") else ""
-            t.setItem(r, 0, _item(flag + j.get("title", ""), j.get("id")))
-            t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}")
+            # Ready to bid (12-21): the Proposal's cards 2, 3 and 4 have text. Only shown, never a status.
+            ready = "  ✓ Ready to bid" if j.get("readyToBid") else ""
+            t.setItem(r, 0, _item(flag + j.get("title", "") + ready, j.get("id")))
+            t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}"
+                                    + ("\n\nReady to bid: proposal cards 2, 3 and 4 are done" if ready else ""))
             pay = _item(short_pay(j))
             pay.setToolTip(pay_label(j))
             if j.get("hourlyMin") is not None or j.get("hourlyMax") is not None or j.get("fixedBudget") is not None:
