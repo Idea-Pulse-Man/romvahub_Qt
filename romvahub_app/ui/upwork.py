@@ -799,6 +799,10 @@ class UpworkJobsPage(_Page):
                 return  # The list is left alone.
         else:
             self._fresh.update(fresh)
+        # Changed by another user who has the same job (the card and the status are shared): its line lights up.
+        me = (self.state.session.user or {}).get("id")
+        self._fresh.update(str(e["id"]) for e in events
+                           if e.get("kind") == "updated" and e.get("id") and e.get("by") and e.get("by") != me)
         # Read the rows again in place (the ticked rows stay ticked).
         self.reload()
 
