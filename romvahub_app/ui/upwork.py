@@ -599,7 +599,7 @@ class UpworkJobsPage(_Page):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search title, description, skill, country")
+        self.search.setPlaceholderText("Search job, client, proposal, email name or title")
         self.search.setClearButtonEnabled(True)
         self._typing = QTimer(self)
         self._typing.setSingleShot(True)
