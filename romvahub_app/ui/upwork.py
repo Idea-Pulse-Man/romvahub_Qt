@@ -30,7 +30,7 @@ from ..state import AppState
 from .admin import _boxed, _dialog, _item, _message, _Page, _table, _when
 from .widgets import Card, Segmented, button, label, page_header, stat_card
 
-STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("reply", "Reply"), ("flagged", "Flagged"), ("skipped", "Skipped")]
+STATUSES = [("new", "New"), ("saved", "Saved"), ("applied", "Applied"), ("reply", "Reply"), ("warm", "Warm"), ("flagged", "Flagged"), ("skipped", "Skipped")]
 STATUS_NAME = dict(STATUSES)
 PAGE_SIZE = 25
 # A page read ahead is shown by Next / Previous for this long; older, it is read again.
