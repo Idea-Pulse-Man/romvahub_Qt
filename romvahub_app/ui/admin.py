@@ -548,7 +548,7 @@ class UsersPage(_Page):
 
 
 _SERVICE_NAMES = {"hunter": "Hunter", "tavily": "Tavily", "prospeo": "Prospeo", "icypeas": "Icypeas",
-                  "signalhire": "SignalHire", "chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude",
+                  "signalhire": "SignalHire", "contactout": "ContactOut", "chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude",
                   "deepseek": "DeepSeek", "grok": "Grok"}
 
 
