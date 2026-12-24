@@ -100,7 +100,8 @@ def _plain(n) -> str:
 
 
 def ready_text(job: dict) -> str:
-    """After the title: the job's email in the send queue and when it goes, else Ready (proposal cards 2-4 done)."""
+    """After the title, where the job stands: its email in the send queue and when it goes, Reply/Warm/Flagged/Skipped,
+    Sent, Applied (no email from romva), Ready (proposal cards 2-4 done), else New or Saved. As the website's JobBadge."""
     mail = job.get("outgoing")
     if mail:
         try:
@@ -110,7 +111,14 @@ def ready_text(job: dict) -> str:
         clock = at.strftime("%I:%M %p").lstrip("0")
         day = "" if at.date() == datetime.now().date() else f"{at.strftime('%b')} {at.day}, "
         return f"✉ Queued · {day}{clock}"
-    return "✓ Ready" if job.get("readyToBid") else ""
+    status = job.get("status") or "new"
+    if status in ("reply", "warm", "flagged", "skipped"):
+        return f"• {STATUS_NAME[status]}"
+    if job.get("emailedAt"):
+        return "✉ Sent"
+    if status != "applied" and job.get("readyToBid"):
+        return "✓ Ready"
+    return f"• {STATUS_NAME.get(status, status)}"
 
 
 def short_pay(job: dict) -> str:
@@ -994,7 +1002,7 @@ class UpworkJobsPage(_Page):
             t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}"
                                     + (f"\n\n{ready}: its email waits in the send queue" if ready.startswith("✉ Queued")
                                        else "\n\nIts email is being sent" if j.get("outgoing")
-                                       else "\n\nReady: proposal cards 2, 3 and 4 are done" if ready else ""))
+                                       else "\n\nReady: proposal cards 2, 3 and 4 are done" if ready == "✓ Ready" else ""))
             pay = _item(short_pay(j))
             pay.setToolTip(pay_label(j))
             if j.get("hourlyMin") is not None or j.get("hourlyMax") is not None or j.get("fixedBudget") is not None:
