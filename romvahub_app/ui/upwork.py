@@ -99,6 +99,20 @@ def _plain(n) -> str:
     return f"{n:,.0f}" if float(n).is_integer() else f"{n:,.2f}"
 
 
+def ready_text(job: dict) -> str:
+    """After the title: the job's email in the send queue and when it goes, else Ready (proposal cards 2-4 done)."""
+    mail = job.get("outgoing")
+    if mail:
+        try:
+            at = datetime.fromisoformat((mail.get("at") or "").replace("Z", "+00:00")).astimezone()
+        except ValueError:
+            return "✉ Sending…"
+        clock = at.strftime("%I:%M %p").lstrip("0")
+        day = "" if at.date() == datetime.now().date() else f"{at.strftime('%b')} {at.day}, "
+        return f"✉ Queued · {day}{clock}"
+    return "✓ Ready" if job.get("readyToBid") else ""
+
+
 def short_pay(job: dict) -> str:
     """The list's Budget, short like the website: hourly "14 - 28" (no $ or /hr), fixed "$150"."""
     kind = job.get("payType")
@@ -974,11 +988,13 @@ class UpworkJobsPage(_Page):
             skills = ", ".join((j.get("skills") or [])[:5])
             # Important: a flag before the title, and the line amber (below, with _paint_fresh).
             flag = "⚑ " if j.get("importantAt") else ""
-            # Ready to bid (12-21): the Proposal's cards 2, 3 and 4 have text. Only shown, never a status.
-            ready = "  ✓ Ready to bid" if j.get("readyToBid") else ""
-            t.setItem(r, 0, _item(flag + j.get("title", "") + ready, j.get("id")))
+            # Ready, or when its email goes (12-23). Only shown, never a status.
+            ready = ready_text(j)
+            t.setItem(r, 0, _item(flag + j.get("title", "") + (f"  {ready}" if ready else ""), j.get("id")))
             t.item(r, 0).setToolTip(f"{j.get('title', '')}\n{skills}\n\n{j.get('snippet') or ''}"
-                                    + ("\n\nReady to bid: proposal cards 2, 3 and 4 are done" if ready else ""))
+                                    + (f"\n\n{ready}: its email waits in the send queue" if ready.startswith("✉ Queued")
+                                       else "\n\nIts email is being sent" if j.get("outgoing")
+                                       else "\n\nReady: proposal cards 2, 3 and 4 are done" if ready else ""))
             pay = _item(short_pay(j))
             pay.setToolTip(pay_label(j))
             if j.get("hourlyMin") is not None or j.get("hourlyMax") is not None or j.get("fixedBudget") is not None:
